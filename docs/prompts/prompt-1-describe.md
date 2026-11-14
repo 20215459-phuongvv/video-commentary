@@ -1,0 +1,1 @@
+tóm tắt ngắn gọn nội dung các đoạn video được đánh số từ 1 đến {N} trong video sau, mô tả ngắn gọn trong 1 đến 2 câu, tuyệt đối không mô tả những điều không có trong video, đánh số vào đầu mỗi tình huống để tôi có thể coppy được theo
