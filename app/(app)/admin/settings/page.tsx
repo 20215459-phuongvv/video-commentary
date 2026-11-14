@@ -239,19 +239,15 @@ function PromptEditor() {
 
   return (
     <div className="max-w-3xl space-y-4">
-      <select
-        className="h-8 rounded-lg border border-input bg-background px-2 text-sm"
-        aria-label="Chọn prompt"
-        value={name}
-        disabled={busy}
-        onChange={(e) => setName(e.target.value as PromptName)}
-      >
-        {(Object.keys(PROMPT_LABEL) as PromptName[]).map((n) => (
-          <option key={n} value={n}>
-            {PROMPT_LABEL[n]}
-          </option>
-        ))}
-      </select>
+      <Tabs value={name} onValueChange={(v) => setName(v as PromptName)}>
+        <TabsList>
+          {(Object.keys(PROMPT_LABEL) as PromptName[]).map((n) => (
+            <TabsTrigger key={n} value={n} disabled={busy}>
+              {PROMPT_LABEL[n]}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+      </Tabs>
 
       {error && (
         <p role="alert" className="text-sm text-destructive">

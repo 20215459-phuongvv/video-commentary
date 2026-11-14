@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import { migrate } from '../db/migrate';
 import { closeDb } from '../db/client';
 

@@ -15,7 +15,9 @@ Next.js 14 (App Router) and React 18, TypeScript, Tailwind and shadcn/ui, Postgr
 
 ## Quick start
 
-See [docs/DEPLOY.md](docs/DEPLOY.md) for prerequisites, environment variables, Google OAuth, pm2 and cleanup. Short version:
+See [docs/DEPLOY.md](docs/DEPLOY.md) for prerequisites, environment variables, Google OAuth, pm2 and cleanup.
+
+### Linux / macOS
 
 ```bash
 npm ci
@@ -26,7 +28,22 @@ npm run build
 pm2 start ecosystem.config.cjs   # web + worker
 ```
 
-For development: `npm run dev` and, in another shell, `npm run worker` (needs Postgres and the same environment).
+### Windows (PowerShell or CMD)
+
+```bash
+npm ci
+copy .env.example .env   # edit it
+npm run db:migrate
+npm run db:seed
+npm run build
+pm2 start ecosystem.config.cjs   # web + worker
+```
+
+**Note:** On Windows, environment variables from `.env` are automatically loaded by the migration script. For development, ensure your shell has the same `.env` variables set, or modify scripts as needed.
+
+### Development
+
+For development: `npm run dev` and, in another shell, `npm run worker` (needs Postgres and the same environment from `.env`).
 
 ## Tests
 
