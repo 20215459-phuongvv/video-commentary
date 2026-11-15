@@ -12,6 +12,8 @@ export interface Job {
   status: JobStatus;
   progress: number;
   error: string | null;
+  attempts: number;
+  max_attempts: number;
 }
 
 export type SetProgress = (pct: number) => Promise<void>;
@@ -69,9 +71,19 @@ const toJob = (r: Job): Job => ({
 /** Atomically claim the oldest queued job, or null when none. Safe across concurrent workers. */
 export async function claimNext(): Promise<Job | null> {
   const rows = await query<Job>(
-    `UPDATE jobs SET status = 'running', heartbeat_at = now()
+    `UPDATE jobs SET status = 'running', heartbeat_at = now(), attempts = attempts + 1
       WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY id FOR UPDATE SKIP LOCKED LIMIT 1)
-      RETURNING id, type, project_id, payload, status, progress, error`,
+      RETURNING id, type, project_id, payload, status, progress, error, attempts, max_attempts`,
   );
   return rows[0] ? toJob(rows[0]) : null;
+}
+
+/** Re-queue a failed job for retry if it hasn't exceeded max_attempts. Returns true if requeued. */
+export async function requeueForRetry(jobId: number): Promise<boolean> {
+  const rows = await query<{ id: number }>(
+    `UPDATE jobs SET status = 'queued', error = NULL, progress = 0
+      WHERE id = $1 AND status = 'failed' AND attempts < max_attempts RETURNING id`,
+    [jobId],
+  );
+  return rows.length > 0;
 }

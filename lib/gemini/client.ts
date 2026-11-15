@@ -58,7 +58,7 @@ export type GeminiSdk = {
   files: { upload(params: any): Promise<any>; get(params: any): Promise<any> };
 };
 
-export const GENERATE_TIMEOUT_MS = 10 * 60 * 1000;
+export const GENERATE_TIMEOUT_MS = 15 * 60 * 1000;
 export const UPLOAD_TIMEOUT_MS = 20 * 60 * 1000;
 const POLL_MS = 2000;
 

@@ -25,14 +25,27 @@ function readEnvFile(file) {
 
 const env = { ...readEnvFile(path.join(__dirname, '.env')), NODE_ENV: 'production' };
 
+// On Windows, PM2 cannot execute .cmd files directly as a Node script.
+// Use the pre-built worker.mjs (compiled from worker.ts via esbuild).
+// To rebuild: node node_modules/esbuild/bin/esbuild worker.ts --bundle --platform=node --target=node20 --format=esm --outfile=worker.mjs --external:pg --external:@electric-sql/pglite --external:ffmpeg-static --external:ffprobe-static --external:sharp --external:next --external:dotenv --external:@google/genai --external:google-auth-library
+const nodeBin = process.execPath;
+const nextBin = path.join(__dirname, 'node_modules', 'next', 'dist', 'bin', 'next');
+const workerBin = path.join(__dirname, 'worker.mjs');
+
 module.exports = {
   apps: [
-    { name: 'web', cwd: __dirname, script: 'npm', args: 'run start', env, max_restarts: 10 },
+    {
+      name: 'web',
+      cwd: __dirname,
+      script: nodeBin,
+      args: '"' + nextBin + '" start',
+      env,
+      max_restarts: 10,
+    },
     {
       name: 'worker',
       cwd: __dirname,
-      script: 'npm',
-      args: 'run worker',
+      script: workerBin,
       env,
       // Let the worker finish its current job on SIGTERM before pm2 kills it.
       kill_timeout: 60000,

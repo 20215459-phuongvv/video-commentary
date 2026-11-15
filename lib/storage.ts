@@ -155,6 +155,7 @@ async function assemble(user: SessionUser, projectId: number, meta: UploadMeta, 
       throw new HttpError(422, 'Uploaded size does not match the declared size', 'UPLOAD_SIZE_MISMATCH');
     }
     const out = createWriteStream(tmp);
+    out.setMaxListeners(0); // pipeline adds listeners per chunk; allow unlimited
     try {
       for (let i = 0; i < meta.total; i++) {
         await pipeline(createReadStream(path.join(dir, 'chunks', String(i))), out, { end: false });
@@ -235,5 +236,36 @@ export function parseRange(header: string, size: number): { start: number; end: 
 }
 
 export function streamFile(file: string, start: number, end: number): ReadableStream {
-  return Readable.toWeb(createReadStream(file, { start, end })) as unknown as ReadableStream;
+  const nodeStream = createReadStream(file, { start, end });
+  return new ReadableStream<Uint8Array>({
+    start(controller) {
+      nodeStream.on('data', (chunk: Buffer | string) => {
+        if (typeof chunk === 'string') return;
+        if (controller.desiredSize === null) return; // consumer has cancelled
+        try {
+          controller.enqueue(new Uint8Array(chunk));
+        } catch {
+          // Controller was closed (client disconnected); stop reading.
+          nodeStream.destroy();
+        }
+      });
+      nodeStream.on('end', () => {
+        try {
+          controller.close();
+        } catch {
+          // Already closed by cancel – fine.
+        }
+      });
+      nodeStream.on('error', (err) => {
+        try {
+          controller.error(err);
+        } catch {
+          // Controller already closed – nothing to propagate.
+        }
+      });
+    },
+    cancel() {
+      nodeStream.destroy();
+    },
+  });
 }

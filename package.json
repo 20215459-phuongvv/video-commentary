@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
+    "build:worker": "node node_modules/esbuild/bin/esbuild worker.ts --bundle --platform=node --target=node20 --format=esm --outfile=worker.mjs --external:pg --external:@electric-sql/pglite --external:ffmpeg-static --external:ffprobe-static --external:sharp --external:next --external:dotenv --external:@google/genai --external:google-auth-library",
     "start": "next start",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",

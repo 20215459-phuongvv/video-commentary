@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { responseError } from '@/lib/ui/errors';
+import { GEMINI_MODELS } from '@/lib/gemini/models';
 
 const JSON_HEADERS = { 'content-type': 'application/json' };
 const vn = (n: number) => String(n).replace('.', ',');
@@ -136,15 +137,39 @@ function GeneralSettings() {
           <label className="text-sm font-medium" htmlFor={`s-${f.key}`}>
             {f.label}
           </label>
-          <Input
-            id={`s-${f.key}`}
-            aria-label={f.label}
-            aria-invalid={!!errors[f.key]}
-            value={values[f.key]}
-            inputMode={f.text ? 'text' : 'decimal'}
-            onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
-          />
-          <p className="mt-1 text-xs text-muted-foreground">{hint(f)}</p>
+          {f.key === 'geminiModel' ? (
+            <>
+              <select
+                id={`s-${f.key}`}
+                aria-label={f.label}
+                aria-invalid={!!errors[f.key]}
+                value={values[f.key]}
+                onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+                className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              >
+                {GEMINI_MODELS.map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.label} — {m.id}
+                  </option>
+                ))}
+              </select>
+              <p className="mt-1 text-xs text-muted-foreground">
+                {GEMINI_MODELS.find((m) => m.id === values[f.key])?.note ?? `Mặc định: ${meta[f.key].default}`}
+              </p>
+            </>
+          ) : (
+            <>
+              <Input
+                id={`s-${f.key}`}
+                aria-label={f.label}
+                aria-invalid={!!errors[f.key]}
+                value={values[f.key]}
+                inputMode={f.text ? 'text' : 'decimal'}
+                onChange={(e) => setValues((v) => ({ ...v, [f.key]: e.target.value }))}
+              />
+              <p className="mt-1 text-xs text-muted-foreground">{hint(f)}</p>
+            </>
+          )}
           {errors[f.key] && <p className="mt-1 text-xs text-destructive">{errors[f.key]}</p>}
         </div>
       ))}

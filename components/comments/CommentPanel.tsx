@@ -40,7 +40,7 @@ const SegmentCommentCard = memo(function SegmentCommentCard({ seg, focused, rege
   const hasSelected = seg.options.some((o) => o.selected);
   return (
     <section
-      data-comment-seg={seg.idx}
+      data-segment-row={seg.idx}
       aria-label={`Đoạn ${seg.idx}`}
       onClick={() => onFocusSeg(seg)}
       onFocus={() => onFocusSeg(seg)}

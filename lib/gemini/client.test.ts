@@ -59,9 +59,9 @@ describe('RealGeminiTransport timeouts', () => {
     }
   });
 
-  it('defaults to 10 minutes for generate and 20 minutes for upload', () => {
+  it('defaults to 15 minutes for generate and 20 minutes for upload', () => {
     const t = new RealGeminiTransport() as any;
-    expect(t.generateTimeoutMs).toBe(10 * 60 * 1000);
+    expect(t.generateTimeoutMs).toBe(15 * 60 * 1000);
     expect(t.uploadTimeoutMs).toBe(20 * 60 * 1000);
   });
 

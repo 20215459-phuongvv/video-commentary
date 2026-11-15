@@ -5,3 +5,4 @@ node_modules/
 data/
 next-env.d.ts
 *.tsbuildinfo
+worker.mjs

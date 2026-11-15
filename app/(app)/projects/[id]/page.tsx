@@ -13,6 +13,7 @@ import { Timeline } from '@/components/editor/Timeline';
 import { SegmentList } from '@/components/editor/SegmentList';
 import { CommentPanel } from '@/components/comments/CommentPanel';
 import { ExportPanel } from '@/components/export/ExportPanel';
+import { ResizeSplit } from '@/components/editor/ResizeSplit';
 import { createPlayhead } from '@/components/editor/playhead';
 import { errorMessage, jobFailedMessage } from '@/lib/ui/errors';
 import { useSegments } from '@/hooks/useSegments';
@@ -67,6 +68,7 @@ export default function ProjectEditorPage() {
   const [askOverwrite, setAskOverwrite] = useState(false);
   const [starting, setStarting] = useState(false);
   const video = useRef<VideoHandle>(null);
+  const listRef = useRef<HTMLDivElement>(null);
 
   const describeJob = useJob(describeJobId);
   const renderJob = useJob(renderJobId);
@@ -161,6 +163,16 @@ export default function ProjectEditorPage() {
   const seek = useCallback((sec: number) => video.current?.seek(sec), []);
   const getPlayhead = useCallback(() => video.current?.currentTime() ?? 0, []);
   const focusSeg = useCallback((idx: number) => setFocusedIdx(idx), []);
+
+  // Auto-scroll the segment list to the focused segment when it changes.
+  useEffect(() => {
+    if (focusedIdx === null) return;
+    const container = listRef.current;
+    if (!container) return;
+    const row = container.querySelector<HTMLElement>(`[data-segment-row="${focusedIdx}"]`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  }, [focusedIdx]);
   const onDescribeStarted = useCallback((id: number) => {
     setDescribeJobId(id);
     void refresh();
@@ -251,82 +263,98 @@ export default function ProjectEditorPage() {
 
       {ready && activeStep <= 3 && (
         <>
-          {activeStep <= 2 && (
-          <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-background p-3">
-            {activeStep === 2 && (
-              <Button type="button" disabled={busy || starting || segments.length === 0 || !project.hasProxy} onClick={() => (anyEdited ? setAskOverwrite(true) : void startDescribe(false))}>
-                Mô tả tất cả đoạn
-              </Button>
-            )}
-            {activeStep === 1 && project.mode === 'raw' && (
-              <Button type="button" variant="outline" disabled={busy || starting || segments.length === 0 || !project.hasSource} onClick={() => void startRender()}>
-                Xuất video có số
-              </Button>
-            )}
-            {describeJobId !== null && describeJob.status !== null && !jobEnded(describeJob.status) && <ProgressBar value={describeJob.progress} label="Đang mô tả" />}
-            {describeJob.status === 'failed' && <span className="text-sm text-destructive" role="alert">{jobFailedMessage('describe')}</span>}
-            {renderJobId !== null && renderJob.status !== null && !jobEnded(renderJob.status) && <ProgressBar value={renderJob.progress} label="Đang xuất video" />}
-            {renderJob.status === 'failed' && <span className="text-sm text-destructive" role="alert">{jobFailedMessage('render')}</span>}
-            {project.mode === 'raw' && project.hasNumbered && !renderRunning && (
-              <a className="text-sm text-primary underline" href={`/api/projects/${projectId}/video?kind=numbered`} download>Tải video có số</a>
-            )}
-          </div>
-          )}
+          {activeStep === 1 && (() => {
+            const isRaw = (project.mode as string) === 'raw';
+            const hasContent =
+              isRaw ||
+              (renderJobId !== null && renderJob.status !== null && !jobEnded(renderJob.status)) ||
+              renderJob.status === 'failed' ||
+              (isRaw && project.hasNumbered && !renderRunning);
+            if (!hasContent) return null;
+            return (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-background p-3">
+                {isRaw && (
+                  <Button type="button" variant="outline" disabled={busy || starting || segments.length === 0 || !project.hasSource} onClick={() => void startRender()}>
+                    Xuất video có số
+                  </Button>
+                )}
+                {renderJobId !== null && renderJob.status !== null && !jobEnded(renderJob.status) && <ProgressBar value={renderJob.progress} label="Đang xuất video" />}
+                {renderJob.status === 'failed' && <span className="text-sm text-destructive" role="alert">{jobFailedMessage('render')}</span>}
+                {isRaw && project.hasNumbered && !renderRunning && (
+                  <a className="text-sm text-primary underline" href={`/api/projects/${projectId}/video?kind=numbered`} download>Tải video có số</a>
+                )}
+              </div>
+            );
+          })()}
 
-          <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
-            <div className="space-y-3 lg:sticky lg:top-0 lg:self-start">
-              <VideoPane ref={video} projectId={projectId} onTime={playhead.set} />
-              <Timeline
-                segments={segments}
-                durationSec={durationSec}
-                playhead={playhead}
-                focusedIdx={focusedIdx}
-                onSelect={(s) => {
-                  setFocusedIdx(s.idx);
-                  seek(s.startSec);
-                }}
-              />
-            </div>
-            <div className="lg:max-h-[calc(100vh-13rem)] lg:overflow-y-auto lg:pr-1">
-              {activeStep === 3 ? (
-                <CommentPanel
-                  projectId={projectId}
-                  segments={optSegments}
-                  loading={optLoading}
-                  error={optError}
-                  onSegments={setOptSegments}
-                  reload={reloadOptions}
-                  seek={seek}
-                  focusedIdx={focusedIdx}
-                  onFocusSeg={focusSeg}
-                  job={commentJobView}
-                  describing={describing}
-                  commenting={commenting}
-                  onJobStarted={onCommentStarted}
-                />
-              ) : segLoading ? (
-                <p className="text-sm text-muted-foreground">Đang tải…</p>
-              ) : segError ? (
-                <p className="text-sm text-destructive">{segError}</p>
-              ) : segments.length === 0 ? (
-                <p className="text-sm text-muted-foreground">Chưa có đoạn nào.</p>
-              ) : (
-                <SegmentList
-                  projectId={projectId}
+          <ResizeSplit
+            left={
+              <div className="space-y-3">
+                <VideoPane ref={video} projectId={projectId} onTime={playhead.set} />
+                <Timeline
                   segments={segments}
-                  onSegments={setSegments}
-                  reload={reload}
-                  seek={seek}
-                  getPlayhead={getPlayhead}
-                  busy={busy}
-                  describing={describing}
+                  durationSec={durationSec}
+                  playhead={playhead}
                   focusedIdx={focusedIdx}
-                  onFocusSeg={focusSeg}
-                  onDescribeStarted={onDescribeStarted}
+                  onSelect={(s) => {
+                    setFocusedIdx(s.idx);
+                    seek(s.startSec);
+                  }}
                 />
-              )}
-            </div>
-          </div>
+              </div>
+            }
+            right={
+              <div ref={listRef} className="space-y-2 lg:pr-1 lg:pl-2">
+                {activeStep === 2 && (
+                  <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-background p-3">
+                    <Button type="button" disabled={busy || starting || segments.length === 0 || !project.hasProxy} onClick={() => (anyEdited ? setAskOverwrite(true) : void startDescribe(false))}>
+                      Mô tả tất cả đoạn
+                    </Button>
+                    {describeJobId !== null && describeJob.status !== null && !jobEnded(describeJob.status) && <ProgressBar value={describeJob.progress} label="Đang mô tả" />}
+                    {describeJob.status === 'failed' && <span className="text-sm text-destructive" role="alert">{jobFailedMessage('describe')}</span>}
+                  </div>
+                )}
+                {activeStep === 3 ? (
+                  <CommentPanel
+                    projectId={projectId}
+                    segments={optSegments}
+                    loading={optLoading}
+                    error={optError}
+                    onSegments={setOptSegments}
+                    reload={reloadOptions}
+                    seek={seek}
+                    focusedIdx={focusedIdx}
+                    onFocusSeg={focusSeg}
+                    job={commentJobView}
+                    describing={describing}
+                    commenting={commenting}
+                    onJobStarted={onCommentStarted}
+                  />
+                ) : segLoading ? (
+                  <p className="text-sm text-muted-foreground">Đang tải…</p>
+                ) : segError ? (
+                  <p className="text-sm text-destructive">{segError}</p>
+                ) : segments.length === 0 ? (
+                  <p className="text-sm text-muted-foreground">Chưa có đoạn nào.</p>
+                ) : (
+                  <SegmentList
+                    projectId={projectId}
+                    segments={segments}
+                    onSegments={setSegments}
+                    reload={reload}
+                    seek={seek}
+                    getPlayhead={getPlayhead}
+                    busy={busy}
+                    describing={describing}
+                    focusedIdx={focusedIdx}
+                    onFocusSeg={focusSeg}
+                    onDescribeStarted={onDescribeStarted}
+                    showDescription={activeStep >= 2}
+                  />
+                )}
+              </div>
+            }
+          />
         </>
       )}
 

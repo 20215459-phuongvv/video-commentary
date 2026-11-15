@@ -11,7 +11,7 @@ const EPS = 1e-6;
 const SPLIT_MSG = 'Vị trí cắt phải nằm trong đoạn, mỗi nửa dài ít nhất 0,1 giây';
 const START_MSG = 'Vị trí bắt đầu mới phải để mỗi đoạn dài ít nhất 0,1 giây';
 
-function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPlayhead, busy, describing, focusedIdx, onFocusSeg, onDescribeStarted }: {
+function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPlayhead, busy, describing, focusedIdx, onFocusSeg, onDescribeStarted, showDescription }: {
   projectId: number;
   segments: EditorSeg[];
   onSegments: (segs: EditorSeg[]) => void;
@@ -26,6 +26,8 @@ function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPla
   focusedIdx: number | null;
   onFocusSeg: (idx: number) => void;
   onDescribeStarted: (jobId: number) => void;
+  /** Whether to show the description textarea and per-segment describe button (tab 2+). */
+  showDescription: boolean;
 }) {
   const [pending, setPending] = useState(false);
   // Always-current props for the stable callbacks below (keeps SegmentRow memoization effective).
@@ -124,6 +126,7 @@ function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPla
           describeDisabled={lock || describing}
           readOnly={describing}
           focused={focusedIdx === s.idx}
+          showDescription={showDescription}
           onFocusSeg={focus}
           onSaveDescription={onSaveDescription}
           onMerge={onMerge}

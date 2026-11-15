@@ -11,7 +11,7 @@ import type { EditorSeg } from '@/hooks/useSegments';
 export const SAVE_DEBOUNCE_MS = 800;
 type Save = 'idle' | 'saving' | 'saved' | 'error';
 
-function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisabled, readOnly, focused, onFocusSeg, onSaveDescription, onMerge, onSplit, onSetStart, onNudge, onRegenerate }: {
+function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisabled, readOnly, focused, showDescription, onFocusSeg, onSaveDescription, onMerge, onSplit, onSetStart, onNudge, onRegenerate }: {
   seg: EditorSeg;
   isFirst: boolean;
   isLast: boolean;
@@ -19,6 +19,7 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
   describeDisabled: boolean;
   readOnly: boolean;
   focused: boolean;
+  showDescription: boolean;
   onFocusSeg: (s: EditorSeg) => void;
   /** Resolves true when saved. The row passes the text it wants stored. */
   onSaveDescription: (s: EditorSeg, text: string) => Promise<boolean>;
@@ -130,6 +131,7 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
         </span>
       </div>
       <div ref={wrap}>
+      {showDescription && (
       <Textarea
         aria-label={`Mô tả đoạn ${seg.idx}`}
         value={text}
@@ -141,6 +143,7 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
         onBlur={() => void flushRef.current()}
         onChange={(e) => onChange(e.target.value)}
       />
+      )}
       </div>
       <div className="flex flex-wrap items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
         <Button type="button" size="xs" variant="outline" disabled={structuralDisabled || isLast} onClick={act(onMerge)}>Gộp với đoạn sau</Button>
@@ -148,7 +151,7 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
         <Button type="button" size="xs" variant="outline" disabled={structuralDisabled || isFirst} onClick={act(onSetStart)}>Đặt bắt đầu = playhead</Button>
         <Button type="button" size="icon-xs" variant="outline" aria-label="Lùi bắt đầu 0,1 giây" disabled={structuralDisabled || isFirst} onClick={act((x) => onNudge(x, -0.1))}><ChevronLeftIcon /></Button>
         <Button type="button" size="icon-xs" variant="outline" aria-label="Tiến bắt đầu 0,1 giây" disabled={structuralDisabled || isFirst} onClick={act((x) => onNudge(x, 0.1))}><ChevronRightIcon /></Button>
-        <Button type="button" size="xs" variant="secondary" disabled={describeDisabled} onClick={act(onRegenerate)}>Mô tả lại đoạn này</Button>
+        {showDescription && <Button type="button" size="xs" variant="secondary" disabled={describeDisabled} onClick={act(onRegenerate)}>Mô tả lại đoạn này</Button>}
       </div>
     </div>
   );

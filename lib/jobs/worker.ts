@@ -1,5 +1,5 @@
 import { query, tx } from '@/db/client';
-import { claimNext, getHandler, type Job } from './queue';
+import { claimNext, getHandler, requeueForRetry, type Job } from './queue';
 
 export const HEARTBEAT_MS = 10_000;
 export const STALE_AFTER_SEC = 60;
@@ -22,8 +22,9 @@ export async function ensureSchema(): Promise<void> {
  * SINGLE-WORKER ASSUMPTION: the deployment runs exactly one worker process (see docs/DEPLOY.md).
  * When it boots, no other process can be executing a `running` job, so any job whose heartbeat is
  * older than a couple of heartbeat periods belongs to the previous (crashed/restarted) process and
- * is dead. With two or more workers this would fail a job that another live worker is running, so
- * set WORKER_BOOT_SWEEP=off there: the boot sweep then uses the normal STALE_AFTER_SEC threshold.
+ * is dead. With two or more worker processes this would fail a job that another live worker is
+ * running, so set WORKER_BOOT_SWEEP=off there: the boot sweep then uses the normal STALE_AFTER_SEC
+ * threshold.
  */
 export const BOOT_STALE_AFTER_SEC = 15;
 /** How often the running worker re-sweeps; live jobs keep their heartbeat fresh, so this is safe. */
@@ -115,7 +116,16 @@ async function run(job: Job, heartbeatMs: number): Promise<void> {
     });
     await guarded("UPDATE jobs SET status = 'done', progress = 100, error = NULL WHERE id = $1", []);
   } catch (e) {
-    await guarded("UPDATE jobs SET status = 'failed', error = $2 WHERE id = $1", [errorText(e)]);
+    const msg = errorText(e);
+    await guarded("UPDATE jobs SET status = 'failed', error = $2 WHERE id = $1", [msg]);
+    // Auto-retry: re-queue if attempts remain, so the next poll picks it up after a delay.
+    if (job.attempts < job.max_attempts) {
+      console.log(`worker: job ${job.id} failed (attempt ${job.attempts}/${job.max_attempts}), will retry: ${msg}`);
+      // Delay before requeue so we don't hammer a struggling service.
+      setTimeout(() => requeueForRetry(job.id), RETRY_DELAY_MS).unref();
+    } else {
+      console.error(`worker: job ${job.id} failed permanently after ${job.attempts} attempts: ${msg}`);
+    }
   } finally {
     clearInterval(beat);
   }
@@ -128,6 +138,12 @@ export async function processOne(opts: { heartbeatMs?: number } = {}): Promise<b
   await run(job, opts.heartbeatMs ?? HEARTBEAT_MS);
   return true;
 }
+
+/** Default number of jobs to process concurrently. */
+export const DEFAULT_CONCURRENCY = 2;
+
+/** Delay before a requeued (retry) job becomes claimable again, in milliseconds. */
+export const RETRY_DELAY_MS = 5_000;
 
 const sleep = (ms: number, signal?: AbortSignal) =>
   new Promise<void>((resolve) => {
@@ -151,14 +167,23 @@ const sweep = async (staleAfterSec: number) => {
 };
 
 /**
- * Sweep stale jobs (short boot threshold, see BOOT_STALE_AFTER_SEC), then process jobs one at a
- * time until `signal` aborts (the current job finishes first). Re-sweeps every `sweepIntervalMs`
- * with the normal STALE_AFTER_SEC threshold so a job whose owner died is recovered without a restart.
+ * Sweep stale jobs (short boot threshold, see BOOT_STALE_AFTER_SEC), then process jobs
+ * concurrently up to `concurrency` at a time until `signal` aborts (running jobs finish first).
+ * Re-sweeps every `sweepIntervalMs` with the normal STALE_AFTER_SEC threshold so a job whose
+ * owner died is recovered without a restart.
  */
 export async function startWorker(
-  opts: { pollMs?: number; signal?: AbortSignal; heartbeatMs?: number; sweepIntervalMs?: number; bootStaleAfterSec?: number } = {},
+  opts: {
+    pollMs?: number;
+    signal?: AbortSignal;
+    heartbeatMs?: number;
+    sweepIntervalMs?: number;
+    bootStaleAfterSec?: number;
+    concurrency?: number;
+  } = {},
 ): Promise<void> {
   const { pollMs = POLL_MS, signal, heartbeatMs, sweepIntervalMs = SWEEP_INTERVAL_MS } = opts;
+  const concurrency = Math.max(1, opts.concurrency ?? DEFAULT_CONCURRENCY);
   const bootSec = opts.bootStaleAfterSec ?? bootStaleAfterSec();
   const bootSwept = await sweepStaleJobs(bootSec);
   if (bootSwept) console.log(`worker: failed ${bootSwept} stale job(s)`);
@@ -167,18 +192,29 @@ export async function startWorker(
   const timer = setInterval(() => {
     if (!inFlight) inFlight = sweep(STALE_AFTER_SEC).finally(() => (inFlight = null));
   }, sweepIntervalMs);
+
+  // Track active concurrent jobs so we can fill slots as they free up.
+  const active = new Set<Promise<boolean>>();
   try {
     while (!signal?.aborted) {
-      let worked = false;
-      try {
-        worked = await processOne({ heartbeatMs });
-      } catch (e) {
-        console.error('worker loop error', e);
+      // Fill up to `concurrency` slots.
+      while (active.size < concurrency && !signal?.aborted) {
+        const p = processOne({ heartbeatMs }).finally(() => active.delete(p));
+        active.add(p);
+        // processOne resolves quickly (false) when queue is empty; break to avoid a busy loop.
+        if (!(await Promise.race([p, new Promise<boolean>((r) => setTimeout(() => r(true), 0))]))) break;
       }
-      if (!worked) await sleep(pollMs, signal);
+      // If nothing is active, poll-wait; otherwise wait for at least one to finish.
+      if (active.size === 0) {
+        await sleep(pollMs, signal);
+      } else {
+        await Promise.race([...active].map((p) => p.then(() => undefined)));
+      }
     }
   } finally {
     clearInterval(timer);
     await inFlight;
+    // Wait for all in-flight jobs to finish on shutdown.
+    await Promise.allSettled([...active]);
   }
 }

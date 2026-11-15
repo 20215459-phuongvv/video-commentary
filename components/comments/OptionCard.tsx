@@ -35,31 +35,25 @@ function OptionCardImpl({ segmentId, option, readOnly, onSelect, onSaveTexts, re
   onSelect: (segmentId: number, optionId: number) => void;
   /** Resolves true when stored. Only changed, trimmed languages are passed. */
   onSaveTexts: (segmentId: number, optionId: number, texts: Partial<PerLang>) => Promise<boolean>;
-  /**
-   * Registers this card's flush so dependent actions (regenerate) can wait for pending saves. The flush
-   * resolves true when the card has no unsaved edit left. Returns the unregister.
-   */
   registerFlush: (fn: () => Promise<boolean>) => () => void;
 }) {
   const [texts, setTexts] = useState<PerLang>(option.texts);
   const [save, setSave] = useState<Save>('idle');
+  const [activeLang, setActiveLang] = useState<Lang>('vi');
   const dirty = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>();
   const running = useRef<Promise<void> | null>(null);
   const again = useRef(false);
-  /** Texts the server is known to hold (from props or from our own acknowledged saves). */
   const known = useRef<PerLang>(option.texts);
   const latest = useRef({ segmentId, option, texts, onSaveTexts });
   latest.current = { segmentId, option, texts, onSaveTexts };
 
-  // Take server texts (job output, refetch) unless the user has unsaved edits or a save is running.
   useEffect(() => {
     known.current = { ...option.texts };
     if (dirty.current || running.current) return;
     setTexts((cur) => (LANGS.every((l) => cur[l].trim() === option.texts[l]) ? cur : { ...option.texts }));
   }, [option.texts]);
 
-  /** At most one save in flight; edits made meanwhile are coalesced into one follow-up save of the latest text. */
   const flush = (): Promise<void> => {
     clearTimeout(timer.current);
     if (running.current) {
@@ -130,8 +124,19 @@ function OptionCardImpl({ segmentId, option, readOnly, onSelect, onSaveTexts, re
     return [...local, ...option.problems.filter((p) => SERVER_ONLY.includes(p))];
   }, [option.anchors, option.problems, texts]);
 
+  const l = activeLang;
+  const n = countWords(texts[l]);
+  const found = findAnchor(texts[l], option.anchors[l]) !== null;
+
+  // Per-lang indicator: show a dot if the lang has a problem
+  const langHasIssue = (lang: Lang) => {
+    const lProblems = validateOption({ anchors: option.anchors, text: { ...texts, [lang]: texts[lang] } }).problems as string[];
+    return lProblems.length > 0 || countWords(texts[lang]) > MAX_WORDS || !findAnchor(texts[lang], option.anchors[lang]);
+  };
+
   return (
     <div data-option-card={option.id} className={cn('space-y-2 rounded-md border p-3', option.selected && 'border-primary bg-primary/5')}>
+      {/* Header row */}
       <div className="flex flex-wrap items-center gap-2">
         <label className="flex cursor-pointer items-center gap-2 text-sm font-medium">
           <input
@@ -150,42 +155,64 @@ function OptionCardImpl({ segmentId, option, readOnly, onSelect, onSaveTexts, re
           {save === 'saving' && 'Đang lưu…'}
           {save === 'saved' && 'Đã lưu'}
           {save === 'error' && <span className="text-destructive">Lỗi lưu</span>}
-          {save === 'invalid' && <span className="text-destructive">Bình luận không được để trống và tối đa {MAX_TEXT} ký tự</span>}
+          {save === 'invalid' && <span className="text-destructive">Không được để trống, tối đa {MAX_TEXT} ký tự</span>}
         </span>
       </div>
+
       {option.reasoning && <p className="text-xs text-muted-foreground">{option.reasoning}</p>}
-      {LANGS.map((l) => {
-        const n = countWords(texts[l]);
-        const found = findAnchor(texts[l], option.anchors[l]) !== null;
-        return (
-          <div key={l} className="space-y-1">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="font-medium">{LANG_LABEL[l]}</span>
-              <span
-                data-anchor={l}
-                title="Cụm neo"
-                className={cn('rounded-full px-2 py-0.5', found ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400')}
-              >
-                {option.anchors[l] || '—'}
-              </span>
-              <span data-words={l} className={cn('ml-auto', n > MAX_WORDS ? 'font-medium text-destructive' : 'text-muted-foreground')}>
-                {n}/{MAX_WORDS} từ
-              </span>
-            </div>
-            <Textarea
-              data-lang={l}
-              aria-label={`${LANG_LABEL[l]}, phương án ${option.optionNo}`}
-              value={texts[l]}
-              rows={2}
-              readOnly={readOnly}
-              className="min-h-10 resize-y"
-              onBlur={() => void flushRef.current()}
-              onChange={(e) => onChange(l, e.target.value)}
-            />
-            <Highlighted text={texts[l]} anchor={option.anchors[l]} lang={l} />
+
+      {/* Language tabs */}
+      <div>
+        <div className="flex gap-1 border-b" role="tablist">
+          {LANGS.map((lang) => (
+            <button
+              key={lang}
+              type="button"
+              role="tab"
+              aria-selected={activeLang === lang}
+              onClick={() => setActiveLang(lang)}
+              className={cn(
+                'relative flex items-center gap-1 px-3 py-1 text-xs font-medium transition-colors',
+                activeLang === lang
+                  ? 'border-b-2 border-primary text-foreground -mb-px'
+                  : 'text-muted-foreground hover:text-foreground',
+              )}
+            >
+              {LANG_LABEL[lang]}
+              {langHasIssue(lang) && (
+                <span className="size-1.5 rounded-full bg-destructive" aria-label="có lỗi" />
+              )}
+            </button>
+          ))}
+        </div>
+
+        {/* Active lang panel */}
+        <div className="mt-2 space-y-1">
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              data-anchor={l}
+              title="Cụm neo"
+              className={cn('rounded-full px-2 py-0.5', found ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' : 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400')}
+            >
+              {option.anchors[l] || '—'}
+            </span>
+            <span data-words={l} className={cn('ml-auto', n > MAX_WORDS ? 'font-medium text-destructive' : 'text-muted-foreground')}>
+              {n}/{MAX_WORDS} từ
+            </span>
           </div>
-        );
-      })}
+          <Textarea
+            data-lang={l}
+            aria-label={`${LANG_LABEL[l]}, phương án ${option.optionNo}`}
+            value={texts[l]}
+            readOnly={readOnly}
+            className="min-h-0 resize-none"
+            onBlur={() => void flushRef.current()}
+            onChange={(e) => onChange(l, e.target.value)}
+          />
+          <Highlighted text={texts[l]} anchor={option.anchors[l]} lang={l} />
+        </div>
+      </div>
+
       {problems.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {problems.map((p) => (
