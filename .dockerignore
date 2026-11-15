@@ -1,0 +1,32 @@
+# Git
+.git
+.gitignore
+
+# Local env / secrets
+.env
+.env.local
+
+# Dev / build artifacts
+node_modules
+.next
+worker.mjs
+*.tsbuildinfo
+next-env.d.ts
+
+# Data uploaded by users
+data/
+
+# Dev tools
+.vscode
+.superpowers
+
+# Test output
+coverage/
+
+# Docs / misc
+*.md
+!README.md
+deploy.sh
+docker-compose.yml
+Dockerfile
+.dockerignore

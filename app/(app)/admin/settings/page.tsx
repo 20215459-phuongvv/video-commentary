@@ -14,16 +14,17 @@ const JSON_HEADERS = { 'content-type': 'application/json' };
 const vn = (n: number) => String(n).replace('.', ',');
 
 type Meta = { value: number | string; default: number | string; min?: number; max?: number };
-type SettingsResponse = { settings: Record<'optionCount' | 'burnInSeconds' | 'sceneThreshold' | 'geminiModel', Meta> };
-type Field = 'optionCount' | 'burnInSeconds' | 'sceneThreshold' | 'geminiModel';
+type SettingsResponse = { settings: Record<'optionCount' | 'burnInSeconds' | 'sceneThreshold' | 'geminiModel' | 'clipConcurrency', Meta> };
+type Field = 'optionCount' | 'burnInSeconds' | 'sceneThreshold' | 'geminiModel' | 'clipConcurrency';
 
 const FIELDS: { key: Field; label: string; integer?: boolean; text?: boolean }[] = [
   { key: 'optionCount', label: 'Số phương án bình luận', integer: true },
   { key: 'burnInSeconds', label: 'Số giây hiển thị số' },
   { key: 'sceneThreshold', label: 'Ngưỡng tách cảnh' },
+  { key: 'clipConcurrency', label: 'Số đoạn xử lý song song', integer: true },
   { key: 'geminiModel', label: 'Model Gemini', text: true },
 ];
-const FALLBACK_RANGE: Record<Exclude<Field, 'geminiModel'>, [number, number]> = { optionCount: [3, 5], burnInSeconds: [0.5, 30], sceneThreshold: [0.05, 0.95] };
+const FALLBACK_RANGE: Record<Exclude<Field, 'geminiModel'>, [number, number]> = { optionCount: [3, 5], burnInSeconds: [0.5, 30], sceneThreshold: [0.05, 0.95], clipConcurrency: [1, 20] };
 const MODEL_RE = /^[A-Za-z0-9._\-/]+$/;
 
 function validate(f: (typeof FIELDS)[number], raw: string, meta?: Meta): { value?: number | string; error?: string } {
@@ -60,7 +61,7 @@ export default function SettingsPage() {
 
 function GeneralSettings() {
   const [meta, setMeta] = useState<SettingsResponse['settings'] | null>(null);
-  const [values, setValues] = useState<Record<Field, string>>({ optionCount: '', burnInSeconds: '', sceneThreshold: '', geminiModel: '' });
+  const [values, setValues] = useState<Record<Field, string>>({ optionCount: '', burnInSeconds: '', sceneThreshold: '', geminiModel: '', clipConcurrency: '' });
   const [errors, setErrors] = useState<Partial<Record<Field, string>>>({});
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -81,6 +82,7 @@ function GeneralSettings() {
           burnInSeconds: String(body.settings.burnInSeconds.value),
           sceneThreshold: String(body.settings.sceneThreshold.value),
           geminiModel: String(body.settings.geminiModel.value),
+          clipConcurrency: String(body.settings.clipConcurrency.value),
         });
       } catch {
         if (!cancelled) setLoadError('Không thể tải cài đặt.');

@@ -240,7 +240,7 @@ describe('end-to-end: raw project to Excel and burned video', () => {
     expect(rows).toHaveLength(3);
     for (let i = 0; i < 2; i++) {
       const range = formatRange(segs[i].startSec, segs[i].endSec);
-      expect(range).toMatch(/^\d\d:\d\d–\d\d:\d\d$/);
+      expect(range).toMatch(/^\d\d:\d\d\.\d–\d\d:\d\d\.\d$/);
       expect(rows[i + 1]).toEqual([range, `Mô tả cảnh số ${i + 1}.`, chosen[i].vi, chosen[i].es, chosen[i].pt]);
     }
 

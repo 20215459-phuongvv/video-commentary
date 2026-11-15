@@ -1,9 +1,11 @@
 import { query, tx, type Query } from '@/db/client';
-import { formatRange } from '@/lib/format/time';
 import { getPool, type GeminiPool, type Part } from '@/lib/gemini/pool';
 import { getPrompt } from '@/lib/prompts/templates';
 import { loadSegments, type SegmentRow } from '@/lib/segments/apply';
 import { getValidatedSetting } from '@/lib/settings';
+import { pLimit } from '@/lib/concurrency';
+import { withClip } from '@/lib/ffmpeg/clip';
+import { projectDir } from '@/lib/storage';
 import { COMMENT_SCHEMA, commentResponseSchema, type CommentOption } from './commentSchema';
 import { validateSegmentOptions } from './validateComment';
 
@@ -11,13 +13,15 @@ export class CommentParseError extends Error {
   name = 'CommentParseError';
 }
 
-export const BATCH_SIZE = 5;
-export const CONTEXT_WINDOW = 5;
-export const NEIGHBOURS = 2;
 export const OPTION_COUNT_MIN = 3;
 export const OPTION_COUNT_MAX = 5;
 
-export const SITUATIONS_HEADER = 'Danh sách tình huống (số thứ tự: mô tả (mm:ss–mm:ss)):';
+// Legacy exports kept for tests that import them directly.
+export const BATCH_SIZE = 5;
+export const CONTEXT_WINDOW = 5;
+export const NEIGHBOURS = 2;
+
+export const SITUATIONS_HEADER = 'Danh sách tình huống (số thứ tự: mô tả):';
 export const CONTEXT_HEADER =
   'Comments already used for nearby situations (thinking type, anchor, texts). They are listed only so you avoid them: ' +
   'do NOT repeat their technique, anchor type, humor mechanism or phrasing.';
@@ -67,25 +71,9 @@ async function loadOptions(q: Query, projectId: number): Promise<Map<number, Opt
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
+/** Situation text for a single segment (no timestamp needed — the clip IS the segment). */
 export function situationsText(segs: SegmentRow[]): string {
-  return [SITUATIONS_HEADER, ...segs.map((s) => `${s.idx}: ${oneLine(s.description)} (${formatRange(s.startSec, s.endSec)})`)].join('\n');
-}
-
-/** Context lines for segments that have options: the selected option, else the first. Null when there is nothing to show. */
-function contextText(segs: SegmentRow[], options: Map<number, OptRow[]>): string | null {
-  const lines: string[] = [];
-  for (const s of segs) {
-    const list = options.get(s.id);
-    if (!list?.length) continue;
-    const o = toOption(list.find((x) => x.selected) ?? list[0]);
-    lines.push(
-      `${s.idx}: tư duy: ${oneLine(o.reasoning)} | điểm neo: ${oneLine(o.anchors.vi)}`,
-      `  vi: ${oneLine(o.text.vi)}`,
-      `  es: ${oneLine(o.text.es)}`,
-      `  pt: ${oneLine(o.text.pt)}`,
-    );
-  }
-  return lines.length ? [CONTEXT_HEADER, ...lines].join('\n') : null;
+  return [SITUATIONS_HEADER, ...segs.map((s) => `${s.idx}: ${oneLine(s.description)}`)].join('\n');
 }
 
 export function instructionText(k: number, problems?: Map<number, string[]>): string {
@@ -118,6 +106,26 @@ export function parseCommentResponse(text: string, wanted: number[]): Map<number
   return out;
 }
 
+/**
+ * Parses a single-segment comment response.
+ * Gemini receives a clip of exactly one segment; it may return any idx value (often 1).
+ * We ignore the idx in the response and return the options mapped to `segIdx`.
+ */
+function parseSingleCommentResponse(text: string, segIdx: number): CommentOption[] {
+  const fail = (why: string) => new CommentParseError(`Could not read comments for segment ${segIdx} (${why}). Gemini response: ${text.slice(0, 300)}`);
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw fail('not valid JSON');
+  }
+  const r = commentResponseSchema.safeParse(raw);
+  if (!r.success) throw fail('does not match the schema');
+  if (!r.data.items.length) throw fail('no items in response');
+  // Take the first item regardless of its idx value.
+  return r.data.items[0].options.map(trimOption);
+}
+
 /** Problems that make a segment's answer worth one retry; empty when it passes. */
 function segmentIssues(options: CommentOption[], k: number): string[] {
   const issues: string[] = [];
@@ -148,9 +156,61 @@ export type CommentResult = {
   partialSegments: number;
 };
 export type CommentOpts = { onlySegmentIdx?: number; force?: boolean };
-export type CommentDeps = { getPool?: () => Pick<GeminiPool, 'generate'>; onProgress?: (pct: number) => Promise<void> };
+export type CommentDeps = {
+  getPool?: () => Pick<GeminiPool, 'generate'>;
+  onProgress?: (pct: number) => Promise<void>;
+  /** Override for tests: given (proxyPath, clipsDir, segIdx, startSec, endSec, fn) returns fn(clipPath). */
+  withClip?: typeof import('@/lib/ffmpeg/clip').withClip;
+};
 
 const COMMENTED_FROM = ['described', 'commented', 'commenting'];
+
+/**
+ * Error class for ffmpeg/IO failures when cutting a clip.
+ * These are caught per-segment and counted as failedSegments.
+ * Parse errors (CommentParseError) propagate up to abort the whole job.
+ */
+class ClipError extends Error {
+  name = 'ClipError';
+}
+
+/**
+ * Calls Gemini with the clip for a single segment and returns options (with one retry on validation failure).
+ * Throws CommentParseError on bad Gemini responses (propagates to abort the job).
+ */
+async function commentOneSegment(
+  clipFile: string,
+  seg: SegmentRow,
+  k: number,
+  model: string,
+  prompt: string,
+  pool: Pick<GeminiPool, 'generate'>,
+  ctx: { userId: number; projectId: number },
+): Promise<{ options: CommentOption[]; retried: boolean; partial: boolean }> {
+  const ask = async (problems?: Map<number, string[]>) => {
+    const parts: Part[] = [
+      { localPath: clipFile },
+      { text: prompt },
+      { text: situationsText([seg]) },
+      { text: instructionText(k, problems) },
+    ];
+    const res = await pool.generate({ model, parts, responseSchema: COMMENT_SCHEMA }, ctx);
+    return parseSingleCommentResponse(res.text, seg.idx);
+  };
+
+  const first = await ask();
+  const options = first;
+  const issues = segmentIssues(options, k);
+
+  if (!issues.length) return { options, retried: false, partial: false };
+
+  // One retry.
+  const retried = await ask(new Map([[seg.idx, issues]]));
+  // Keep whichever answer has more options.
+  const best = retried.length >= options.length ? retried : options;
+  const partial = best.length < k;
+  return { options: best, retried: true, partial };
+}
 
 export async function runComment(projectId: number, opts: CommentOpts = {}, deps: CommentDeps = {}): Promise<CommentResult> {
   const [p] = await query<{ owner_id: number | string; proxy_path: string | null; status: string }>(
@@ -185,109 +245,127 @@ export async function runComment(projectId: number, opts: CommentOpts = {}, deps
   };
   if (!targets.length) return result;
 
-  const batches: number[][] = [];
-  for (let i = 0; i < targets.length; i += BATCH_SIZE) batches.push(targets.slice(i, i + BATCH_SIZE).map((s) => s.id));
   const structure = structureSig(segs);
   const ctx = { userId: Number(p.owner_id), projectId };
 
   await query("UPDATE projects SET status = 'commenting', updated_at = now() WHERE id = $1", [projectId]);
   try {
-    const model = await getValidatedSetting('geminiModel');
+    const [model, concurrency] = await Promise.all([
+      getValidatedSetting('geminiModel'),
+      getValidatedSetting('clipConcurrency'),
+    ]);
     const prompt = await getPrompt('comment');
     const pool = (deps.getPool ?? getPool)();
-    for (let b = 0; b < batches.length; b++) {
-      // Snapshot used for this batch's request; re-checked under lock before saving (the call can take minutes).
-      const snap = await loadSegments(query, projectId);
-      if (structureSig(snap) !== structure) throw new Error('segments changed during comment');
-      const opts0 = await loadOptions(query, projectId);
-      const batch = batches[b].map((id) => snap.find((s) => s.id === id)!);
-      const ctxSegs =
-        only !== undefined
-          ? snap.filter((s) => s.idx !== only && Math.abs(s.idx - only) <= NEIGHBOURS)
-          : snap.filter((s) => s.idx < batch[0].idx && opts0.get(s.id)?.length).slice(-CONTEXT_WINDOW);
-      const context = contextText(ctxSegs, opts0);
+    const clipper = deps.withClip ?? withClip;
+    // When a withClip override is injected (e.g. in tests), clipsDir is never actually used by that
+    // override, so we avoid calling projectDir() which requires runtime config.
+    const resolvedClipsDir = deps.withClip ? '' : projectDir(projectId);
+    const run = pLimit(concurrency);
+    let completed = 0;
+    const total = targets.length;
 
-      const ask = async (list: SegmentRow[], problems?: Map<number, string[]>) => {
-        const parts: Part[] = [{ localPath: p.proxy_path! }, { text: prompt }, { text: situationsText(list) }];
-        if (context) parts.push({ text: context });
-        parts.push({ text: instructionText(k, problems) });
-        const res = await pool.generate({ model, parts, responseSchema: COMMENT_SCHEMA }, ctx);
-        return parseCommentResponse(res.text, list.map((s) => s.idx));
-      };
+    // Snapshot for the Gemini calls; verified under lock before saving.
+    const snap = await loadSegments(query, projectId);
+    if (structureSig(snap) !== structure) throw new Error('segments changed during comment');
 
-      const answers = await ask(batch);
-      const failed = new Map<number, string[]>();
-      for (const s of batch) {
-        const issues = segmentIssues(answers.get(s.idx)!, k);
-        if (issues.length) failed.set(s.idx, issues);
-      }
-      if (failed.size) {
-        // Exactly one retry for the failing segments; whatever comes back is stored, with problems flagged.
-        result.retried += failed.size;
-        const again = await ask(batch.filter((s) => failed.has(s.idx)), failed);
-        // Keep the better answer per segment: the retry only when it has at least as many options as the first.
-        for (const [idx, o] of again) if (o.length >= answers.get(idx)!.length) answers.set(idx, o);
-      }
-
-      const saved = await tx(async (q) => {
-        // Same lock segment edits take; then verify the segments are still what Gemini saw.
-        await q('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
-        const fresh = await loadSegments(q, projectId);
-        if (fullSig(fresh) !== fullSig(snap)) throw new Error('segments changed during comment');
-        let generated = 0;
-        let problems = 0;
-        let failedSegments = 0;
-        let partialSegments = 0;
-        for (const s of batch) {
-          const kept = await q<OptRow>(
-            `SELECT segment_id, option_no, selected, edited, reasoning, anchor_vi, anchor_es, anchor_pt, text_vi, text_es, text_pt
-             FROM comment_options WHERE segment_id = $1 AND edited ORDER BY option_no`,
-            [s.id],
-          );
-          const need = k - kept.length;
-          if (need <= 0) continue;
-          const fresh = answers.get(s.idx)!.slice(0, need);
-          let partial = false;
-          if (fresh.length < need) {
-            const [{ n }] = await q<{ n: number | string }>('SELECT count(*) AS n FROM comment_options WHERE segment_id = $1 AND edited = false', [s.id]);
-            if (!fresh.length || Number(n) > 0) {
-              // Nothing usable, or old options exist: keep the old ones and leave the flags as they are.
-              failedSegments++;
-              continue;
-            }
-            // First generation: a short answer beats nothing; flag it and keep the segment marked outdated.
-            partial = true;
-          }
-          // Duplicate anchors are checked against the kept (edited) options too.
-          const checks = validateSegmentOptions([...kept.map(toOption), ...fresh]).slice(kept.length);
-          if (partial) for (const c of checks) c.problems.push('too_few_options');
-          await q('DELETE FROM comment_options WHERE segment_id = $1 AND edited = false', [s.id]);
-          let no = kept.reduce((m, o) => Math.max(m, Number(o.option_no)), 0);
-          for (let i = 0; i < fresh.length; i++) {
-            const o = fresh[i];
-            await q(
-              `INSERT INTO comment_options (segment_id, option_no, reasoning, selected, anchor_vi, anchor_es, anchor_pt, text_vi, text_es, text_pt, edited, problems)
-               VALUES ($1, $2, $3, false, $4, $5, $6, $7, $8, $9, false, $10)`,
-              [s.id, ++no, o.reasoning, o.anchors.vi, o.anchors.es, o.anchors.pt, o.text.vi, o.text.es, o.text.pt, checks[i].problems],
+    // Cut each target segment into its own clip and comment it in parallel.
+    type SegResult = { seg: SegmentRow; options: CommentOption[]; retried: boolean; partial: boolean } | { seg: SegmentRow; failed: true };
+    const segResults: SegResult[] = await Promise.all(
+      targets.map((seg) =>
+        run(async () => {
+          const snapSeg = snap.find((s) => s.id === seg.id)!;
+          let result: SegResult;
+          try {
+            const r = await clipper(
+              p.proxy_path!,
+              resolvedClipsDir,
+              seg.idx,
+              snapSeg.startSec,
+              snapSeg.endSec,
+              (clipFile) => commentOneSegment(clipFile, snapSeg, k, model, prompt, pool, ctx),
             );
-            if (checks[i].problems.length) problems++;
+            result = { seg: snapSeg, ...r };
+          } catch (e) {
+            if (e instanceof CommentParseError) throw e;
+            result = { seg: snapSeg, failed: true as const };
           }
-          if (partial) {
-            partialSegments++;
-          } else {
-            await q('UPDATE segments SET comments_stale = false WHERE id = $1', [s.id]);
-            generated++;
-          }
-        }
-        return { generated, problems, failedSegments, partialSegments };
-      });
-      result.generated += saved.generated;
-      result.problems += saved.problems;
-      result.failedSegments += saved.failedSegments;
-      result.partialSegments += saved.partialSegments;
-      await deps.onProgress?.(Math.round(((b + 1) / batches.length) * 100));
+          completed++;
+          await deps.onProgress?.(Math.round((completed / total) * 95));
+          return result;
+        }),
+      ),
+    );
+
+    // Accumulate retried count.
+    for (const r of segResults) {
+      if (!('failed' in r) && r.retried) result.retried++;
     }
-    // Only a project at the describe/comment stage advances; anything else keeps its status.
+
+    // Build answers map for the save step.
+    const answers = new Map<number, CommentOption[]>();
+    for (const r of segResults) {
+      if (!('failed' in r)) answers.set(r.seg.idx, r.options);
+    }
+
+    const saved = await tx(async (q) => {
+      await q('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
+      const fresh = await loadSegments(q, projectId);
+      if (fullSig(fresh) !== fullSig(snap)) throw new Error('segments changed during comment');
+      let generated = 0;
+      let problems = 0;
+      let failedSegments = 0;
+      let partialSegments = 0;
+      for (const r of segResults) {
+        const s = r.seg;
+        if ('failed' in r) {
+          failedSegments++;
+          continue;
+        }
+        const kept = await q<OptRow>(
+          `SELECT segment_id, option_no, selected, edited, reasoning, anchor_vi, anchor_es, anchor_pt, text_vi, text_es, text_pt
+           FROM comment_options WHERE segment_id = $1 AND edited ORDER BY option_no`,
+          [s.id],
+        );
+        const need = k - kept.length;
+        if (need <= 0) continue;
+        const freshOptions = (answers.get(s.idx) ?? []).slice(0, need);
+        let partial = r.partial;
+        if (freshOptions.length < need) {
+          const [{ n }] = await q<{ n: number | string }>('SELECT count(*) AS n FROM comment_options WHERE segment_id = $1 AND edited = false', [s.id]);
+          if (!freshOptions.length || Number(n) > 0) {
+            failedSegments++;
+            continue;
+          }
+          partial = true;
+        }
+        const checks = validateSegmentOptions([...kept.map(toOption), ...freshOptions]).slice(kept.length);
+        if (partial) for (const c of checks) c.problems.push('too_few_options');
+        await q('DELETE FROM comment_options WHERE segment_id = $1 AND edited = false', [s.id]);
+        let no = kept.reduce((m, o) => Math.max(m, Number(o.option_no)), 0);
+        for (let i = 0; i < freshOptions.length; i++) {
+          const o = freshOptions[i];
+          await q(
+            `INSERT INTO comment_options (segment_id, option_no, reasoning, selected, anchor_vi, anchor_es, anchor_pt, text_vi, text_es, text_pt, edited, problems)
+             VALUES ($1, $2, $3, false, $4, $5, $6, $7, $8, $9, false, $10)`,
+            [s.id, ++no, o.reasoning, o.anchors.vi, o.anchors.es, o.anchors.pt, o.text.vi, o.text.es, o.text.pt, checks[i].problems],
+          );
+          if (checks[i].problems.length) problems++;
+        }
+        if (partial) {
+          partialSegments++;
+        } else {
+          await q('UPDATE segments SET comments_stale = false WHERE id = $1', [s.id]);
+          generated++;
+        }
+      }
+      return { generated, problems, failedSegments, partialSegments };
+    });
+
+    result.generated += saved.generated;
+    result.problems += saved.problems;
+    result.failedSegments += saved.failedSegments;
+    result.partialSegments += saved.partialSegments;
+
     const next = COMMENTED_FROM.includes(p.status) ? 'commented' : p.status;
     await query("UPDATE projects SET status = $2, updated_at = now() WHERE id = $1 AND status = 'commenting'", [projectId, next]);
     return result;

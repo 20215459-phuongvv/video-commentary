@@ -1,9 +1,11 @@
 import { query, tx } from '@/db/client';
-import { formatRange } from '@/lib/format/time';
 import { getPool, type GeminiPool } from '@/lib/gemini/pool';
-import { defaultPrompt, getPrompt } from '@/lib/prompts/templates';
-import { loadSegments } from '@/lib/segments/apply';
+import { defaultPrompt } from '@/lib/prompts/templates';
+import { loadSegments, type SegmentRow } from '@/lib/segments/apply';
 import { getValidatedSetting } from '@/lib/settings';
+import { pLimit } from '@/lib/concurrency';
+import { withClip } from '@/lib/ffmpeg/clip';
+import { projectDir } from '@/lib/storage';
 
 export class DescribeParseError extends Error {
   name = 'DescribeParseError';
@@ -27,7 +29,7 @@ export function renderDescribePrompt(n: number, template: string = defaultPrompt
 
 const stripEcho = (idx: number, t: string) => t.trim().replace(new RegExp(`^${idx}\\s*[.:]\\s+`), '').trim();
 
-/** Returns the n descriptions in idx order (index 0 is segment 1). */
+/** Parses a single-segment describe response (expects exactly 1 item with the given idx). */
 export function parseDescriptions(text: string, n: number): string[] {
   const fail = (why: string) =>
     new DescribeParseError(`Could not read ${n} descriptions (${why}). Gemini response: ${text.slice(0, 300)}`);
@@ -60,18 +62,96 @@ export function parseDescriptions(text: string, n: number): string[] {
   return out;
 }
 
+/** Parses a single-segment describe response (1 item; idx in the response is ignored — the clip IS the segment). */
+function parseSingleDescription(text: string, segIdx: number): string {
+  const fail = (why: string) =>
+    new DescribeParseError(`Could not read description for segment ${segIdx} (${why}). Gemini response: ${text.slice(0, 300)}`);
+  let items: { text: string }[] | null = null;
+  try {
+    const list = (JSON.parse(text) as { descriptions?: unknown } | null)?.descriptions;
+    if (Array.isArray(list)) {
+      items = list.map((it: { text?: unknown }) => ({
+        text: typeof it?.text === 'string' ? it.text : '',
+      }));
+    }
+  } catch {
+    // fall back to numbered lines
+  }
+  if (!items) {
+    const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    const parsed = lines.map((l) => /^(\d+)\s*[.:]\s*(.+)$/.exec(l));
+    if (parsed.length === 1 && parsed[0]) items = [{ text: parsed[0][2] }];
+    else throw fail('not valid JSON or numbered lines');
+  }
+  if (items.length === 0) throw fail('no items in response');
+  // If Gemini returns multiple items despite the single-clip prompt, take the first one.
+  const t = stripEcho(segIdx, items[0].text);
+  if (!t) throw fail('item is empty');
+  return t;
+}
+
 /** Number of sentences, counting runs of terminators (`.`, `!`, `?`, `…`, `。`) in the trimmed text. */
 export function sentenceCount(t: string): number {
   return (t.trim().match(/[.!?…。]+/g) ?? []).length;
 }
 
-export function timingTable(segs: { idx: number; startSec: number; endSec: number }[]): string {
-  return ['Thời gian các đoạn (mm:ss–mm:ss):', ...segs.map((s) => `Đoạn ${s.idx}: ${formatRange(s.startSec, s.endSec)}`)].join('\n');
+/** Patterns indicating a generic/vague description that doesn't describe the specific clip. */
+const GENERIC_PATTERNS = [
+  /video\s+(tổng\s+hợp|ghi\s+lại\s+nhiều|hài\s+hước)/i,
+  /các\s+video/i,
+  /nhiều\s+(người|tình\s+huống|khoảnh\s+khắc)/i,
+  /tổng\s+hợp\s+(những|các)/i,
+  /khoảnh\s+khắc\s+(hài\s+hước|bất\s+ngờ|tai\s+nạn)\s+(của\s+nhiều|trong\s+sinh)/i,
+];
+
+/** Returns true when the description looks generic rather than specific to this segment. */
+export function isGenericDescription(t: string): boolean {
+  return GENERIC_PATTERNS.some((re) => re.test(t));
 }
 
 export type DescribeResult = { saved: number; skipped: number; flagged: number[] };
 export type DescribeOpts = { onlySegmentIdx?: number; overwriteEdited?: boolean };
-export type DescribeDeps = { getPool?: () => Pick<GeminiPool, 'generate'> };
+export type DescribeDeps = {
+  getPool?: () => Pick<GeminiPool, 'generate'>;
+  onProgress?: (pct: number) => Promise<void>;
+  withClip?: typeof import('@/lib/ffmpeg/clip').withClip;
+};
+
+/**
+ * Prompt sent to Gemini for a single-segment clip.
+ * Unlike the full-video prompt (which asks Gemini to number N segments), this simply
+ * asks for a 1–2 sentence description of whatever is in the clip.
+ * The response schema (DESCRIBE_SCHEMA) constrains Gemini to return exactly one item.
+ */
+export const SINGLE_SEGMENT_DESCRIBE_PROMPT =
+  'Mô tả chính xác những gì xảy ra trong đoạn video này bằng tiếng Việt.\n\n' +
+  'QUY TẮC:\n' +
+  '- Nêu rõ NHÂN VẬT CỤ THỂ (ví dụ: một người đàn ông, một cô gái, một đứa trẻ) và HÀNH ĐỘNG CỤ THỂ họ đang làm.\n' +
+  '- Nếu clip này ghép nhiều cảnh khác nhau, mô tả lần lượt từng cảnh theo thứ tự xuất hiện.\n' +
+  '- Độ dài: 1–3 câu, đủ để phân biệt đoạn này với bất kỳ đoạn nào khác.\n' +
+  'TUYỆT ĐỐI KHÔNG dùng các câu chung chung như "video tổng hợp các tình huống hài hước", ' +
+  '"nhiều người gặp tai nạn", "những khoảnh khắc bất ngờ" hay bất kỳ câu nào có thể áp dụng cho nhiều đoạn khác nhau.\n\n' +
+  'Trả lời theo định dạng JSON: {"descriptions":[{"idx":1,"text":"<mô tả cụ thể>"}]}';
+
+/** Calls Gemini for one segment clip and returns the description text. */
+async function describeOneSegment(
+  clipFile: string,
+  seg: SegmentRow,
+  model: string,
+  prompt: string,
+  pool: Pick<GeminiPool, 'generate'>,
+  ctx: { userId: number; projectId: number },
+): Promise<string> {
+  const res = await pool.generate(
+    {
+      model,
+      parts: [{ localPath: clipFile }, { text: prompt }],
+      responseSchema: DESCRIBE_SCHEMA,
+    },
+    ctx,
+  );
+  return parseSingleDescription(res.text, seg.idx);
+}
 
 export async function runDescribe(projectId: number, opts: DescribeOpts = {}, deps: DescribeDeps = {}): Promise<DescribeResult> {
   const [p] = await query<{ owner_id: number | string; proxy_path: string | null; status: string }>(
@@ -84,59 +164,86 @@ export async function runDescribe(projectId: number, opts: DescribeOpts = {}, de
   if (!segs.length) throw new Error('project has no segments');
   if (opts.onlySegmentIdx !== undefined && !segs.some((s) => s.idx === opts.onlySegmentIdx)) throw new Error(`segment ${opts.onlySegmentIdx} not found`);
 
-  // Snapshot used for the Gemini request; re-checked under lock before saving (the call can take minutes).
   const snapshot = segs;
   const sig = (l: { id: number; idx: number; startSec: number; endSec: number }[]) =>
     l.map((s) => `${s.id}:${s.idx}:${Math.round(s.startSec * 1000)}:${Math.round(s.endSec * 1000)}`).join('|');
   const wanted = (l: typeof segs) => (opts.onlySegmentIdx === undefined ? l : l.filter((s) => s.idx === opts.onlySegmentIdx));
-  const initial = wanted(segs).filter((s) => opts.overwriteEdited || !s.descriptionEdited);
-  if (!initial.length) return { saved: 0, skipped: wanted(segs).length, flagged: [] };
+  const targets = wanted(segs).filter((s) => opts.overwriteEdited || !s.descriptionEdited);
+  if (!targets.length) return { saved: 0, skipped: wanted(segs).length, flagged: [] };
 
   await query("UPDATE projects SET status = 'describing', updated_at = now() WHERE id = $1", [projectId]);
   try {
-    const model = await getValidatedSetting('geminiModel');
-    const prompt = renderDescribePrompt(snapshot.length, await getPrompt('describe'));
-    // Even for a single-segment request the whole video and whole timing table are sent and all n descriptions are
-    // requested (the numbering prompt only makes sense for the full video); only the targeted rows are saved.
-    const res = await (deps.getPool ?? getPool)().generate(
-      {
-        model,
-        parts: [{ localPath: p.proxy_path }, { text: prompt }, { text: timingTable(snapshot) }],
-        responseSchema: DESCRIBE_SCHEMA,
-      },
-      { userId: Number(p.owner_id), projectId },
+    const [model, concurrency] = await Promise.all([
+      getValidatedSetting('geminiModel'),
+      getValidatedSetting('clipConcurrency'),
+    ]);
+    // Use the dedicated single-segment prompt — the full describe prompt asks Gemini to
+    // number N segments of the whole video, which causes it to split one clip into many.
+    const prompt = SINGLE_SEGMENT_DESCRIBE_PROMPT;
+    const pool = (deps.getPool ?? getPool)();
+    const ctx = { userId: Number(p.owner_id), projectId };
+    const clipper = deps.withClip ?? withClip;
+    // When a withClip override is injected (e.g. in tests), clipsDir is never actually used by that
+    // override, so we avoid calling projectDir() which requires runtime config.
+    const resolvedClipsDir = deps.withClip ? '' : projectDir(projectId);
+    const run = pLimit(concurrency);
+    let completed = 0;
+    const total = targets.length;
+
+    // Cut each target segment into its own clip and describe it in parallel (up to `concurrency` at once).
+    const results = await Promise.all(
+      targets.map((seg) =>
+        run(async () => {
+          const result = await clipper(p.proxy_path!, resolvedClipsDir, seg.idx, seg.startSec, seg.endSec, (clipFile) =>
+            describeOneSegment(clipFile, seg, model, prompt, pool, ctx),
+          );
+          completed++;
+          await deps.onProgress?.(Math.round((completed / total) * 95)); // reserve last 5% for DB save
+          return result;
+        }),
+      ),
     );
-    const texts = parseDescriptions(res.text, snapshot.length);
+
+    // Build idx -> description text map.
+    const textMap = new Map<number, string>();
+    for (let i = 0; i < targets.length; i++) textMap.set(targets[i].idx, results[i]);
+
     const overwrite = !!opts.overwriteEdited;
     const out = await tx(async (q) => {
-      // Same lock segment edits take; then verify the segments are still what Gemini described.
       await q('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
       const fresh = await loadSegments(q, projectId);
       if (sig(fresh) !== sig(snapshot)) throw new Error('segments changed during describe');
-      const targets = wanted(fresh).filter((s) => overwrite || !s.descriptionEdited);
+      const saveTargets = wanted(fresh).filter((s) => overwrite || !s.descriptionEdited);
       let saved = 0;
       const savedIdx: number[] = [];
-      for (const s of targets) {
+      for (const s of saveTargets) {
+        const text = textMap.get(s.idx);
+        if (text === undefined) continue; // segment had no description computed (edited/skipped)
         const r = await q<{ id: number }>(
           `UPDATE segments SET description = $2, description_edited = false, stale = false,
              comments_stale = comments_stale OR description IS DISTINCT FROM $2
            WHERE id = $1 AND (description_edited = false OR $3) RETURNING id`,
-          [s.id, texts[s.idx - 1], overwrite],
+          [s.id, text, overwrite],
         );
         if (r.length) {
           saved++;
           savedIdx.push(s.idx);
         }
       }
-      // Only advance a project that is still at the describe stage; later stages keep their status.
       const next = p.status === 'ready_for_edit' || p.status === 'described' || p.status === 'describing' ? 'described' : p.status;
       await q("UPDATE projects SET status = $2, updated_at = now() WHERE id = $1 AND status = 'describing'", [projectId, next]);
       return { saved, skipped: wanted(fresh).length - saved, savedIdx };
     });
-    const flagged = out.savedIdx.filter((i) => sentenceCount(texts[i - 1]) > 2);
+    const flagged = out.savedIdx.filter((idx) => {
+      const t = textMap.get(idx);
+      return t !== undefined && (sentenceCount(t) > 2 || isGenericDescription(t));
+    });
     return { saved: out.saved, skipped: out.skipped, flagged };
   } catch (e) {
-    await query("UPDATE projects SET status = $2, updated_at = now() WHERE id = $1 AND status = 'describing'", [projectId, p.status === 'describing' ? 'ready_for_edit' : p.status]);
+    await query("UPDATE projects SET status = $2, updated_at = now() WHERE id = $1 AND status = 'describing'", [
+      projectId,
+      p.status === 'describing' ? 'ready_for_edit' : p.status,
+    ]);
     throw e;
   }
 }

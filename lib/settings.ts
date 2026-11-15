@@ -20,6 +20,7 @@ export const SETTING_DEFS = {
   burnInSeconds: { schema: z.number().min(0.5).max(30), default: 3, min: 0.5, max: 30 },
   sceneThreshold: { schema: z.number().min(0.05).max(0.95), default: 0.3, min: 0.05, max: 0.95 },
   geminiModel: { schema: z.string().min(1).max(100).regex(/^[A-Za-z0-9._\-/]+$/), default: 'gemini-2.5-flash' },
+  clipConcurrency: { schema: z.number().int().min(1).max(20), default: 5, min: 1, max: 20 },
 } as const;
 
 export type SettingKey = keyof typeof SETTING_DEFS;

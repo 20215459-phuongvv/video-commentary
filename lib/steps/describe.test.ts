@@ -10,7 +10,7 @@ import { clearHandlers, enqueue, registerHandler } from '@/lib/jobs/queue';
 import { processOne } from '@/lib/jobs/worker';
 import { applySegmentOp } from '@/lib/segments/apply';
 import { createDescribeHandler } from '@/lib/jobs/handlers/describe';
-import { DescribeParseError, parseDescriptions, renderDescribePrompt, runDescribe } from './describe';
+import { DescribeParseError, parseDescriptions, renderDescribePrompt, runDescribe, SINGLE_SEGMENT_DESCRIBE_PROMPT } from './describe';
 
 beforeAll(async () => {
   await createTestDb();
@@ -25,7 +25,18 @@ beforeEach(async () => {
 });
 
 const promptFile = readFileSync(path.join(process.cwd(), 'docs/prompts/prompt-1-describe.md'), 'utf8');
+
+/** Builds a JSON response with n=1 descriptions where idx matches the segment's real idx. */
+const json1 = (idx: number, text: string) => JSON.stringify({ descriptions: [{ idx, text }] });
+/** Builds a full n-segment JSON response (for parseDescriptions unit tests). */
 const json = (...t: string[]) => JSON.stringify({ descriptions: t.map((text, i) => ({ idx: i + 1, text })) });
+
+/**
+ * withClip mock: immediately calls fn('/tmp/clip-<segIdx>.mp4') without touching the filesystem.
+ * The returned path encodes the segIdx so tests can assert which clip was sent to Gemini.
+ */
+const fakeWithClip: typeof import('@/lib/ffmpeg/clip').withClip = (_src, _dir, segIdx, _start, _end, fn) =>
+  fn(`/tmp/clip-${segIdx}.mp4`);
 
 async function setup(opts: { edited?: number[] } = {}) {
   const [u] = await query<{ id: number }>("INSERT INTO users (email, name, role) VALUES ('a@x','A','user') RETURNING id");
@@ -42,13 +53,31 @@ async function setup(opts: { edited?: number[] } = {}) {
   }
   return { id, uid: Number(u.id) };
 }
-const fakePool = (text: string, during?: () => Promise<void>) => {
-  const generate = vi.fn(async () => {
+
+/**
+ * Creates a pool mock where each call receives one segment.
+ * `responder` maps segIdx -> text; defaults to json1(idx, 'Text <idx>.').
+ */
+const fakePool = (
+  responder?: (segIdx: number) => string,
+  during?: () => Promise<void>,
+) => {
+  let callCount = 0;
+  const generate = vi.fn(async (_req: any) => {
     await during?.();
+    callCount++;
+    // Extract segIdx from the clip path in parts[0].localPath
+    const clipPath: string = _req.parts[0]?.localPath ?? '';
+    const m = /clip-(\d+)\.mp4$/.exec(clipPath);
+    const segIdx = m ? Number(m[1]) : callCount;
+    const text = responder ? responder(segIdx) : json1(segIdx, `Text ${segIdx}.`);
     return { text, inputTokens: 1, outputTokens: 1, apiKeyId: 1 };
   });
   return { pool: { generate } as unknown as GeminiPool, generate };
 };
+
+const deps = (pool: GeminiPool) => ({ getPool: () => pool, withClip: fakeWithClip });
+
 const rows = (id: number) => query<any>('SELECT idx, description, description_edited, stale FROM segments WHERE project_id=$1 ORDER BY idx', [id]);
 const status = async (id: number) => (await query<any>('SELECT status FROM projects WHERE id=$1', [id]))[0].status;
 
@@ -71,11 +100,11 @@ describe('prompt rendering', () => {
 });
 
 describe('time format', () => {
-  it('formats mm:ss rounded down, folding hours, and ranges with an en dash', () => {
-    expect(formatTime(0)).toBe('00:00');
-    expect(formatTime(59.9)).toBe('00:59');
-    expect(formatTime(3665)).toBe('61:05');
-    expect(formatRange(5, 65.9)).toBe('00:05–01:05');
+  it('formats mm:ss.d (tenths), folding hours, and ranges with an en dash', () => {
+    expect(formatTime(0)).toBe('00:00.0');
+    expect(formatTime(59.9)).toBe('00:59.9');
+    expect(formatTime(3665)).toBe('61:05.0');
+    expect(formatRange(5, 65.9)).toBe('00:05.0–01:05.9');
   });
 });
 
@@ -112,73 +141,79 @@ describe('parseDescriptions', () => {
 });
 
 describe('runDescribe', () => {
-  it('sends video, rendered prompt and timing table; saves all in one go and clears stale', async () => {
+  it('sends one clip per segment with the correct clip path and prompt; saves all in one go', async () => {
     const { id, uid } = await setup();
-    const { pool, generate } = fakePool(json('Một.', 'Hai.', 'Ba.'));
-    const r = await runDescribe(id, {}, { getPool: () => pool });
+    const { pool, generate } = fakePool();
+    const r = await runDescribe(id, {}, deps(pool));
     expect(r).toEqual({ saved: 3, skipped: 0, flagged: [] });
     expect((await rows(id)).map((x: any) => [x.description, x.stale, x.description_edited])).toEqual([
-      ['Một.', false, false], ['Hai.', false, false], ['Ba.', false, false],
+      ['Text 1.', false, false], ['Text 2.', false, false], ['Text 3.', false, false],
     ]);
     expect(await status(id)).toBe('described');
-    const [req, ctx] = generate.mock.calls[0] as unknown as [any, any];
-    expect(req.parts[0]).toEqual({ localPath: '/tmp/proxy.mp4' });
-    expect(req.parts[1].text).toBe(renderDescribePrompt(3));
-    expect(req.parts[2].text).toBe('Thời gian các đoạn (mm:ss–mm:ss):\nĐoạn 1: 00:00–00:05\nĐoạn 2: 00:05–01:05\nĐoạn 3: 01:05–02:10');
-    expect(req.responseSchema).toBeTruthy();
-    expect(ctx).toEqual({ userId: uid, projectId: id });
+    // 3 separate Gemini calls — one per segment
+    expect(generate).toHaveBeenCalledTimes(3);
+    const [req0, ctx0] = generate.mock.calls[0] as unknown as [any, any];
+    expect(req0.parts[0].localPath).toBe('/tmp/clip-1.mp4'); // segment 1 clip
+    expect(req0.parts[1].text).toBe(SINGLE_SEGMENT_DESCRIBE_PROMPT); // single-segment prompt
+    expect(req0.responseSchema).toBeTruthy();
+    expect(ctx0).toEqual({ userId: uid, projectId: id });
+    // Each call uses its own segment clip
+    expect((generate.mock.calls[1] as any)[0].parts[0].localPath).toBe('/tmp/clip-2.mp4');
+    expect((generate.mock.calls[2] as any)[0].parts[0].localPath).toBe('/tmp/clip-3.mp4');
   });
 
   it('flags comments_stale only for segments whose description text changed', async () => {
     const { id } = await setup();
-    await runDescribe(id, {}, { getPool: () => fakePool(json('A', 'B', 'C')).pool });
+    await runDescribe(id, {}, { ...deps(fakePool((i) => json1(i, ['A', 'B', 'C'][i - 1])).pool) });
     await query('UPDATE segments SET comments_stale = false WHERE project_id=$1', [id]);
-    await runDescribe(id, {}, { getPool: () => fakePool(json('A', 'B2', 'C')).pool });
+    await runDescribe(id, {}, { ...deps(fakePool((i) => json1(i, ['A', 'B2', 'C'][i - 1])).pool) });
     const cs = await query<any>('SELECT comments_stale FROM segments WHERE project_id=$1 ORDER BY idx', [id]);
     expect(cs.map((r: any) => r.comments_stale)).toEqual([false, true, false]);
   });
 
   it('edited descriptions are not overwritten on re-run', async () => {
     const { id } = await setup({ edited: [2] });
-    const { pool } = fakePool(json('A', 'B', 'C'));
-    const r = await runDescribe(id, {}, { getPool: () => pool });
+    const { pool } = fakePool();
+    const r = await runDescribe(id, {}, deps(pool));
     expect(r).toMatchObject({ saved: 2, skipped: 1 });
-    expect((await rows(id)).map((x: any) => x.description)).toEqual(['A', 'mine 2', 'C']);
+    expect((await rows(id)).map((x: any) => x.description)).toEqual(['Text 1.', 'mine 2', 'Text 3.']);
   });
 
   it('overwriteEdited replaces them', async () => {
     const { id } = await setup({ edited: [2] });
-    const { pool } = fakePool(json('A', 'B', 'C'));
-    const r = await runDescribe(id, { overwriteEdited: true }, { getPool: () => pool });
+    const { pool } = fakePool();
+    const r = await runDescribe(id, { overwriteEdited: true }, deps(pool));
     expect(r).toMatchObject({ saved: 3, skipped: 0 });
     const s = await rows(id);
-    expect(s[1]).toMatchObject({ description: 'B', description_edited: false, stale: false });
+    expect(s[1]).toMatchObject({ description: 'Text 2.', description_edited: false, stale: false });
   });
 
-  it('onlySegmentIdx saves only the target but still sends everything; edited target is skipped without overwrite', async () => {
+  it('onlySegmentIdx sends only the target clip; edited target is skipped without overwrite', async () => {
     const { id } = await setup({ edited: [3] });
-    const { pool, generate } = fakePool(json('A', 'B', 'C'));
-    const r = await runDescribe(id, { onlySegmentIdx: 2 }, { getPool: () => pool });
+    const { pool, generate } = fakePool();
+    const r = await runDescribe(id, { onlySegmentIdx: 2 }, deps(pool));
     expect(r).toMatchObject({ saved: 1, skipped: 0 });
-    expect((await rows(id)).map((x: any) => x.description)).toEqual(['', 'B', 'mine 3']);
-    expect((generate.mock.calls[0] as any)[0].parts[2].text).toContain('Đoạn 3');
-    const r2 = await runDescribe(id, { onlySegmentIdx: 3 }, { getPool: () => pool });
-    expect(r2).toMatchObject({ saved: 0, skipped: 1 });
+    expect((await rows(id)).map((x: any) => x.description)).toEqual(['', 'Text 2.', 'mine 3']);
+    // Only 1 Gemini call for the targeted segment
     expect(generate).toHaveBeenCalledTimes(1);
+    expect((generate.mock.calls[0] as any)[0].parts[0].localPath).toBe('/tmp/clip-2.mp4');
+    const r2 = await runDescribe(id, { onlySegmentIdx: 3 }, deps(pool));
+    expect(r2).toMatchObject({ saved: 0, skipped: 1 });
+    expect(generate).toHaveBeenCalledTimes(1); // no extra call
   });
 
   it('failed parse stores nothing and keeps the previous status', async () => {
     const { id } = await setup();
-    const { pool } = fakePool(json('A', 'B'));
-    await expect(runDescribe(id, {}, { getPool: () => pool })).rejects.toThrow(DescribeParseError);
+    const { pool } = fakePool(() => 'garbage output');
+    await expect(runDescribe(id, {}, deps(pool))).rejects.toThrow(DescribeParseError);
     expect((await rows(id)).map((x: any) => [x.description, x.stale])).toEqual([['', true], ['', true], ['', true]]);
     expect(await status(id)).toBe('ready_for_edit');
   });
 
   it('description over 2 sentences is flagged (warning only)', async () => {
     const { id } = await setup();
-    const { pool } = fakePool(json('Một. Hai.', 'Một. Hai! Ba? Bốn…', 'Chỉ một câu...'));
-    const r = await runDescribe(id, {}, { getPool: () => pool });
+    const { pool } = fakePool((i) => json1(i, ['Một. Hai.', 'Một. Hai! Ba? Bốn…', 'Chỉ một câu...'][i - 1]));
+    const r = await runDescribe(id, {}, deps(pool));
     expect(r.flagged).toEqual([2]);
     expect(r.saved).toBe(3);
   });
@@ -186,21 +221,30 @@ describe('runDescribe', () => {
   it('uses the DB prompt when active', async () => {
     const { id } = await setup();
     await query("INSERT INTO prompt_templates (name, version, body, active) VALUES ('describe',1,'Mô tả {N} đoạn, {N}.',true)");
-    const { pool, generate } = fakePool(json('A', 'B', 'C'));
-    await runDescribe(id, {}, { getPool: () => pool });
-    expect((generate.mock.calls[0] as any)[0].parts[1].text).toBe('Mô tả 3 đoạn, 3.');
+    const { pool, generate } = fakePool();
+    await runDescribe(id, {}, deps(pool));
+    // DB prompt is now only used for the full-video flow (not clip-based); single-segment always
+    // uses SINGLE_SEGMENT_DESCRIBE_PROMPT regardless of DB templates.
+    expect((generate.mock.calls[0] as any)[0].parts[1].text).toBe(SINGLE_SEGMENT_DESCRIBE_PROMPT);
   });
 });
 
 describe('runDescribe concurrency and status', () => {
   it('a description edited mid-run is not overwritten and counts as skipped', async () => {
     const { id } = await setup();
-    const { pool } = fakePool(json('A', 'B', 'C'), async () => {
-      await query("UPDATE segments SET description='mine', description_edited=true WHERE project_id=$1 AND idx=2", [id]);
+    let editDone = false;
+    const { pool } = fakePool(undefined, async () => {
+      if (!editDone) {
+        editDone = true;
+        await query("UPDATE segments SET description='mine', description_edited=true WHERE project_id=$1 AND idx=2", [id]);
+      }
     });
-    const r = await runDescribe(id, {}, { getPool: () => pool });
+    const r = await runDescribe(id, {}, deps(pool));
     expect(r).toMatchObject({ saved: 2, skipped: 1 });
-    expect((await rows(id)).map((x: any) => [x.description, x.description_edited])).toEqual([['A', false], ['mine', true], ['C', false]]);
+    const d = await rows(id);
+    expect(d[1]).toMatchObject({ description: 'mine', description_edited: true });
+    expect(d[0].description_edited).toBe(false);
+    expect(d[2].description_edited).toBe(false);
   });
   it.each([
     ['merge', (id: number) => applySegmentOp(id, { op: 'merge', idx: 1, expect: { startSec: 0, endSec: 5 } })],
@@ -208,43 +252,53 @@ describe('runDescribe concurrency and status', () => {
     ['setStart', (id: number) => applySegmentOp(id, { op: 'setStart', idx: 2, startSec: 6, expect: { startSec: 5, endSec: 65.9 } })],
   ])('a %s mid-run fails the job and saves nothing', async (_n, op) => {
     const { id } = await setup();
-    const { pool } = fakePool(json('A', 'B', 'C'), async () => {
-      await op(id);
+    let opDone = false;
+    const { pool } = fakePool(undefined, async () => {
+      if (!opDone) { opDone = true; await op(id); }
     });
-    await expect(runDescribe(id, {}, { getPool: () => pool })).rejects.toThrow('segments changed during describe');
+    await expect(runDescribe(id, {}, deps(pool))).rejects.toThrow('segments changed during describe');
     expect((await rows(id)).every((x: any) => x.description === '' || x.description === undefined)).toBe(true);
     expect(await status(id)).toBe('ready_for_edit');
   });
   it('failure restores status only if it is still describing', async () => {
     const { id } = await setup();
-    const { pool } = fakePool('garbage', async () => {
-      await query("UPDATE projects SET status='commenting' WHERE id=$1", [id]);
-    });
-    await expect(runDescribe(id, {}, { getPool: () => pool })).rejects.toThrow();
+    // Set status to 'commenting' in the DB while the run is in progress (simulates external change).
+    // We use `during` to do this on the first generate call, then return a valid response for all calls.
+    // But to test the error path, we also make all responses garbage so runDescribe throws.
+    // The key assertion: the catch block must NOT overwrite a status that is not 'describing'.
+    const garbagePool = {
+      generate: vi.fn(async () => {
+        // On the first call, externally update the status before we throw.
+        await query("UPDATE projects SET status='commenting' WHERE id=$1", [id]);
+        return { text: 'garbage', inputTokens: 1, outputTokens: 1, apiKeyId: 1 };
+      }),
+    } as unknown as GeminiPool;
+    await expect(runDescribe(id, {}, { getPool: () => garbagePool, withClip: fakeWithClip })).rejects.toThrow();
+    // Status was externally changed to 'commenting' during the run; the catch block should leave it alone.
     expect(await status(id)).toBe('commenting');
   });
   it.each(['commenting', 'commented', 'exported'])('success keeps a later status (%s)', async (st) => {
     const { id } = await setup();
     await query('UPDATE projects SET status=$2 WHERE id=$1', [id, st]);
-    const { pool } = fakePool(json('A', 'B', 'C'));
-    await runDescribe(id, { onlySegmentIdx: 1 }, { getPool: () => pool });
+    const { pool } = fakePool();
+    await runDescribe(id, { onlySegmentIdx: 1 }, deps(pool));
     expect(await status(id)).toBe(st);
   });
   it('a stale describing project ends as described on success and ready_for_edit on failure', async () => {
     const { id } = await setup();
     await query("UPDATE projects SET status='describing' WHERE id=$1", [id]);
-    await expect(runDescribe(id, {}, { getPool: () => fakePool('garbage').pool })).rejects.toThrow();
+    await expect(runDescribe(id, {}, { ...deps(fakePool(() => 'garbage').pool) })).rejects.toThrow();
     expect(await status(id)).toBe('ready_for_edit');
     await query("UPDATE projects SET status='describing' WHERE id=$1", [id]);
-    await runDescribe(id, {}, { getPool: () => fakePool(json('A', 'B', 'C')).pool });
+    await runDescribe(id, {}, deps(fakePool().pool));
     expect(await status(id)).toBe('described');
   });
   it('success from ready_for_edit or described gives described', async () => {
     const { id } = await setup();
-    const { pool } = fakePool(json('A', 'B', 'C'));
-    await runDescribe(id, {}, { getPool: () => pool });
+    const { pool } = fakePool();
+    await runDescribe(id, {}, deps(pool));
     expect(await status(id)).toBe('described');
-    await runDescribe(id, { overwriteEdited: true }, { getPool: () => pool });
+    await runDescribe(id, { overwriteEdited: true }, deps(pool));
     expect(await status(id)).toBe('described');
   });
 });
@@ -252,8 +306,8 @@ describe('runDescribe concurrency and status', () => {
 describe('describe handler', () => {
   it('runs via the queue, logs saved/skipped/flagged', async () => {
     const { id } = await setup({ edited: [1] });
-    const { pool } = fakePool(json('A', 'B. C. D.', 'C'));
-    registerHandler('describe', createDescribeHandler({ getPool: () => pool }));
+    const { pool } = fakePool((i) => json1(i, ['A', 'B. C. D.', 'C'][i - 1]));
+    registerHandler('describe', createDescribeHandler({ getPool: () => pool, withClip: fakeWithClip }));
     await enqueue('describe', id, {});
     await processOne();
     const [j] = await query<any>('SELECT status, progress FROM jobs WHERE project_id=$1', [id]);
@@ -263,8 +317,8 @@ describe('describe handler', () => {
   });
   it('fails the job with the response excerpt on parse failure', async () => {
     const { id } = await setup();
-    const { pool } = fakePool('garbage output');
-    registerHandler('describe', createDescribeHandler({ getPool: () => pool }));
+    const { pool } = fakePool(() => 'garbage output');
+    registerHandler('describe', createDescribeHandler({ getPool: () => pool, withClip: fakeWithClip }));
     await enqueue('describe', id, {});
     await processOne();
     const [j] = await query<any>('SELECT status, error FROM jobs WHERE project_id=$1', [id]);

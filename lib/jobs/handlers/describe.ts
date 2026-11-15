@@ -12,7 +12,7 @@ export function createDescribeHandler(deps: DescribeDeps = {}): JobHandler {
     if (!p) throw new Error('project not found');
     const payload = (job.payload ?? {}) as { onlySegmentIdx?: number; overwriteEdited?: boolean };
     await setProgress(0);
-    const r = await runDescribe(id, { onlySegmentIdx: payload.onlySegmentIdx, overwriteEdited: payload.overwriteEdited }, deps);
+    const r = await runDescribe(id, { onlySegmentIdx: payload.onlySegmentIdx, overwriteEdited: payload.overwriteEdited }, { onProgress: setProgress, ...deps });
     await logActivity({ id: Number(p.owner_id) } as SessionUser, 'project.describe', String(id), {
       saved: r.saved,
       skipped: r.skipped,

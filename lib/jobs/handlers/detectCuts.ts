@@ -48,8 +48,9 @@ export function createDetectCutsHandler(deps: DetectCutsDeps = {}): JobHandler {
           { pool: poolOf(), userId: ownerId, projectId: id, durationSec: duration, model },
         );
         // Segment 1 always begins at the start of the video; the rest snap to the nearest scene cut
-        // without ever collapsing, so segment idx k stays the on-screen number k.
-        starts = [0, ...snapGuessesPreservingCount(proposed.slice(1), cuts, 2, duration)];
+        // within a tight 0.5 s window so the stored start_sec stays close to what Gemini actually
+        // observed as the segment boundary (wider windows caused comment/timestamp drift).
+        starts = [0, ...snapGuessesPreservingCount(proposed.slice(1), cuts, 0.5, duration)];
         const numbered = fromBoundaries(starts, duration);
         if (numbered.length !== proposed.length) {
           fallback = true;
