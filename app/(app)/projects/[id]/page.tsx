@@ -134,7 +134,7 @@ export default function ProjectEditorPage() {
   }, [commentJob.status, refresh]);
 
   // Segment structure changed (merge/split/move in step 2): the option list must follow.
-  const structure = useMemo(() => segments.map((s) => `${s.id}:${s.startSec}:${s.endSec}:${s.description === '' ? 0 : 1}`).join('|'), [segments]);
+  const structure = useMemo(() => segments.map((s) => `${s.id}:${s.startSec}:${s.endSec}:${s.description === '' ? 0 : 1}:${s.excluded ? 1 : 0}`).join('|'), [segments]);
   const prevStructure = useRef(structure);
   useEffect(() => {
     const prev = prevStructure.current;

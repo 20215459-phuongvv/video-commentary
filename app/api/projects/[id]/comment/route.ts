@@ -20,7 +20,7 @@ export async function POST(req: Request, { params }: Ctx) {
     const parsed = Body.safeParse(raw);
     if (!parsed.success) throw new HttpError(400, 'Invalid request body');
     const segs = await query<{ idx: number; described: boolean }>(
-      "SELECT idx, coalesce(btrim(description), '') <> '' AS described FROM segments WHERE project_id = $1",
+      "SELECT idx, coalesce(btrim(description), '') <> '' AS described FROM segments WHERE project_id = $1 AND NOT excluded",
       [id],
     );
     if (!segs.length) throw new HttpError(409, 'Project has no segments', 'NO_SEGMENTS');

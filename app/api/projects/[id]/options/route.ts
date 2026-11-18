@@ -29,7 +29,7 @@ export async function GET(req: Request, { params }: Ctx) {
     const user = await requireUser(req);
     const id = parseProjectId(params.id);
     await assertOwnerOrAdmin(user, id);
-    const segs = await loadSegments(query, id);
+    const segs = (await loadSegments(query, id)).filter((s) => !s.excluded);
     const flags = await query<{ id: number | string; comments_stale: boolean }>('SELECT id, comments_stale FROM segments WHERE project_id = $1', [id]);
     const commentsStale = new Map(flags.map((f) => [Number(f.id), f.comments_stale]));
     const rows = await query<OptRow>(
@@ -43,6 +43,7 @@ export async function GET(req: Request, { params }: Ctx) {
       segments: segs.map((s) => ({
         segmentId: s.id,
         idx: s.idx,
+        label: s.label,
         startSec: s.startSec,
         endSec: s.endSec,
         description: s.description,

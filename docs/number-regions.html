@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="vi">
+<meta charset="utf-8">
+<title>Vùng đọc số (numberOcr)</title>
+<style>
+  body { font: 14px system-ui, sans-serif; margin: 24px; }
+  .frame { position: relative; width: 640px; aspect-ratio: 16 / 9; background: #222; border: 2px solid #000; }
+  .r { position: absolute; width: 35%; height: 30%; box-sizing: border-box; border: 2px solid; display: grid; place-items: center; font-weight: 600; color: #fff; }
+  .l { left: 0 } .rt { left: 65% }
+  .t { top: 0 } .m { top: 35% } .b { top: 70% }
+  .tl, .tr { background: rgba(231, 76, 60, .55); border-color: #e74c3c }
+  .ml, .mr { background: rgba(46, 204, 113, .55); border-color: #2ecc71 }
+  .bl, .br { background: rgba(52, 152, 219, .55); border-color: #3498db }
+  .note { color: #666; margin-top: 8px }
+</style>
+<h3>6 vùng được OCR (mỗi vùng rộng 35% × cao 30% khung hình)</h3>
+<div class="frame">
+  <div class="r tl l t">tl</div>
+  <div class="r tr rt t">tr</div>
+  <div class="r ml l m">ml</div>
+  <div class="r mr rt m">mr</div>
+  <div class="r bl l b">bl</div>
+  <div class="r br rt b">br</div>
+</div>
+<p class="note">Phần nền tối còn lại (giữa khung hình, và các dải hẹp 30–35% / 65–70% chiều cao) không được đọc.<br>
+Đổi kích thước: <code>REGION_W</code>, <code>REGION_H</code> trong <code>lib/ffmpeg/numberOcr.ts</code>.</p>
+</html>

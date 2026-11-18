@@ -2,7 +2,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Seg } from '@/lib/segments/rules';
 
-export type EditorSeg = Seg & { id: number };
+/** `label`: number burned into the video (null if unknown); `excluded`: left out of describe/comment/export. */
+export type EditorSeg = Seg & { id: number; label?: number | null; excluded?: boolean };
 
 /** Loads GET /api/projects/:id/segments; `reload` refetches, `setSegments` replaces the list from an op response. */
 export function useSegments(projectId: number) {

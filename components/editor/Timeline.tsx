@@ -29,9 +29,10 @@ export function Timeline({ segments, durationSec, playhead, focusedIdx, onSelect
           className={cn(
             'min-w-px truncate border-r border-background/70 px-0.5 text-[10px] transition-colors',
             focusedIdx === s.idx ? 'bg-primary text-primary-foreground' : 'bg-primary/20 hover:bg-primary/40',
+            s.excluded && 'opacity-40',
           )}
         >
-          {s.idx}
+          {s.label ?? (s.excluded ? '–' : s.idx)}
         </button>
       ))}
       <div data-playhead className="pointer-events-none absolute inset-y-0 w-0.5 bg-red-500" style={{ left: `${pct}%` }} />

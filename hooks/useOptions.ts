@@ -17,6 +17,8 @@ export type OptionView = {
 export type OptionSegment = {
   segmentId: number;
   idx: number;
+  /** Number burned into the video, when known; shown instead of idx. */
+  label?: number | null;
   startSec: number;
   endSec: number;
   description: string;

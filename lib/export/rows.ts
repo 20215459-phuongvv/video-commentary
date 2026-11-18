@@ -24,7 +24,7 @@ export async function loadExportRows(projectId: number): Promise<{ rows: ExportR
             o.id IS NOT NULL AS has_sel, o.text_vi, o.text_es, o.text_pt, o.problems
        FROM segments s
        LEFT JOIN LATERAL (SELECT * FROM comment_options c WHERE c.segment_id = s.id AND c.selected ORDER BY c.option_no LIMIT 1) o ON true
-      WHERE s.project_id = $1 ORDER BY s.idx`,
+      WHERE s.project_id = $1 AND NOT s.excluded ORDER BY s.idx`,
     [projectId],
   );
   const rows: ExportRow[] = data

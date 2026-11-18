@@ -71,6 +71,7 @@ function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPla
     if (!prev || to - prev.startSec < MIN_SEG_SEC - EPS || s.endSec - to < MIN_SEG_SEC - EPS) return void toast.error(START_MSG);
     void runOp({ op: 'setStart', idx: s.idx, startSec: to, expect: expectOf(s) });
   }, [runOp]);
+  const onToggleExcluded = useCallback((s: EditorSeg) => void runOp({ op: 'setExcluded', idx: s.idx, excluded: !s.excluded, expect: expectOf(s) }), [runOp]);
   const onSetStart = useCallback((s: EditorSeg) => moveStart(s, r3(p.current.getPlayhead())), [moveStart]);
   const onNudge = useCallback((s: EditorSeg, delta: number) => moveStart(s, r3(s.startSec + delta)), [moveStart]);
 
@@ -134,6 +135,7 @@ function SegmentListImpl({ projectId, segments, onSegments, reload, seek, getPla
           onSetStart={onSetStart}
           onNudge={onNudge}
           onRegenerate={onRegenerate}
+          onToggleExcluded={onToggleExcluded}
         />
       ))}
     </div>

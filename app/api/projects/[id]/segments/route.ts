@@ -30,7 +30,7 @@ export async function PUT(req: Request, { params }: Ctx) {
     if (!parsed.success) throw new HttpError(400, 'Invalid request body');
     const op = parsed.data;
     const segments = await applySegmentOp(id, op);
-    const detail = op.op === 'replaceAll' ? { count: segments.length } : op.op === 'merge' ? { idx: op.idx } : op.op === 'split' ? { idx: op.idx, atSec: op.atSec } : { idx: op.idx, startSec: op.startSec };
+    const detail = op.op === 'replaceAll' ? { count: segments.length } : op.op === 'merge' ? { idx: op.idx } : op.op === 'split' ? { idx: op.idx, atSec: op.atSec } : op.op === 'setExcluded' ? { idx: op.idx, excluded: op.excluded } : { idx: op.idx, startSec: op.startSec };
     await logActivity(user, OP_ACTION[op.op], String(id), detail);
     return Response.json({ segments });
   } catch (e) {

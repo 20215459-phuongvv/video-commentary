@@ -47,7 +47,7 @@ const SegmentCommentCard = memo(function SegmentCommentCard({ seg, focused, rege
       className={cn('space-y-2 rounded-lg border bg-background p-3', focused && 'border-primary ring-1 ring-primary/40')}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="default" className="min-w-6 justify-center">{seg.idx}</Badge>
+        <Badge variant="default" className="min-w-6 justify-center" title={`Đoạn ${seg.idx}`}>{seg.label ?? seg.idx}</Badge>
         <span className="font-mono text-xs text-muted-foreground">{formatRange(seg.startSec, seg.endSec)}</span>
         {seg.commentsStale && <Badge variant="warning">Cần tạo lại bình luận</Badge>}
         {hasSelected && <Badge variant="success">Đã chọn</Badge>}

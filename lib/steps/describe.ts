@@ -167,7 +167,8 @@ export async function runDescribe(projectId: number, opts: DescribeOpts = {}, de
   const snapshot = segs;
   const sig = (l: { id: number; idx: number; startSec: number; endSec: number }[]) =>
     l.map((s) => `${s.id}:${s.idx}:${Math.round(s.startSec * 1000)}:${Math.round(s.endSec * 1000)}`).join('|');
-  const wanted = (l: typeof segs) => (opts.onlySegmentIdx === undefined ? l : l.filter((s) => s.idx === opts.onlySegmentIdx));
+  // Excluded segments (intro, outro...) are never described.
+  const wanted = (l: typeof segs) => l.filter((s) => !s.excluded && (opts.onlySegmentIdx === undefined || s.idx === opts.onlySegmentIdx));
   const targets = wanted(segs).filter((s) => opts.overwriteEdited || !s.descriptionEdited);
   if (!targets.length) return { saved: 0, skipped: wanted(segs).length, flagged: [] };
 

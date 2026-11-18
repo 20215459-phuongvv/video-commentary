@@ -136,6 +136,9 @@ function segmentIssues(options: CommentOption[], k: number): string[] {
   return issues;
 }
 
+/** Segments that take part in commenting: excluded ones (intro, outro...) are left out. */
+const loadActive = async (q: Query, projectId: number) => (await loadSegments(q, projectId)).filter((s) => !s.excluded);
+
 const structureSig = (l: SegmentRow[]) => l.map((s) => `${s.id}:${s.idx}:${Math.round(s.startSec * 1000)}:${Math.round(s.endSec * 1000)}`).join('|');
 const fullSig = (l: SegmentRow[]) => JSON.stringify(l.map((s) => [s.id, s.idx, Math.round(s.startSec * 1000), Math.round(s.endSec * 1000), s.description]));
 
@@ -220,7 +223,7 @@ export async function runComment(projectId: number, opts: CommentOpts = {}, deps
   if (!p) throw new Error('project not found');
   if (!p.proxy_path) throw new Error('project has no proxy video yet');
   const k = await getOptionCount();
-  const segs = await loadSegments(query, projectId);
+  const segs = await loadActive(query, projectId);
   if (!segs.length) throw new Error('project has no segments');
   const only = opts.onlySegmentIdx;
   if (only !== undefined && !segs.some((s) => s.idx === only)) throw new Error(`segment ${only} not found`);
@@ -265,7 +268,7 @@ export async function runComment(projectId: number, opts: CommentOpts = {}, deps
     const total = targets.length;
 
     // Snapshot for the Gemini calls; verified under lock before saving.
-    const snap = await loadSegments(query, projectId);
+    const snap = await loadActive(query, projectId);
     if (structureSig(snap) !== structure) throw new Error('segments changed during comment');
 
     // Cut each target segment into its own clip and comment it in parallel.
@@ -309,7 +312,7 @@ export async function runComment(projectId: number, opts: CommentOpts = {}, deps
 
     const saved = await tx(async (q) => {
       await q('SELECT id FROM projects WHERE id = $1 FOR UPDATE', [projectId]);
-      const fresh = await loadSegments(q, projectId);
+      const fresh = await loadActive(q, projectId);
       if (fullSig(fresh) !== fullSig(snap)) throw new Error('segments changed during comment');
       let generated = 0;
       let problems = 0;

@@ -11,7 +11,7 @@ import type { EditorSeg } from '@/hooks/useSegments';
 export const SAVE_DEBOUNCE_MS = 800;
 type Save = 'idle' | 'saving' | 'saved' | 'error';
 
-function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisabled, readOnly, focused, showDescription, onFocusSeg, onSaveDescription, onMerge, onSplit, onSetStart, onNudge, onRegenerate }: {
+function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisabled, readOnly, focused, showDescription, onFocusSeg, onSaveDescription, onMerge, onSplit, onSetStart, onNudge, onRegenerate, onToggleExcluded }: {
   seg: EditorSeg;
   isFirst: boolean;
   isLast: boolean;
@@ -28,6 +28,8 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
   onSetStart: (s: EditorSeg) => void;
   onNudge: (s: EditorSeg, delta: number) => void;
   onRegenerate: (s: EditorSeg) => void;
+  /** Leave the segment out of (or put it back into) describe, comment and export. */
+  onToggleExcluded: (s: EditorSeg) => void;
 }) {
   const [text, setText] = useState(seg.description);
   const [save, setSave] = useState<Save>('idle');
@@ -117,11 +119,12 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
     <div
       data-segment-row={seg.idx}
       onClick={() => onFocusSeg(seg)}
-      className={cn('space-y-2 rounded-lg border bg-background p-3', focused && 'border-primary ring-1 ring-primary/40')}
+      className={cn('space-y-2 rounded-lg border bg-background p-3', focused && 'border-primary ring-1 ring-primary/40', seg.excluded && 'opacity-60')}
     >
       <div className="flex flex-wrap items-center gap-2">
-        <Badge variant="default" className="min-w-6 justify-center">{seg.idx}</Badge>
+        <Badge variant="default" className="min-w-6 justify-center" title={`Đoạn ${seg.idx}`}>{seg.label ?? (seg.excluded ? '–' : seg.idx)}</Badge>
         <span className="font-mono text-xs text-muted-foreground">{range}</span>
+        {seg.excluded && <Badge variant="secondary" title="Không mô tả, không bình luận, không xuất">Đã loại</Badge>}
         {seg.stale && <Badge variant="warning">Cần tạo lại</Badge>}
         {seg.descriptionEdited && <Badge variant="info" title="Mô tả đã được chỉnh sửa tay">Đã chỉnh sửa</Badge>}
         <span className="ml-auto text-xs text-muted-foreground" aria-live="polite">
@@ -131,7 +134,7 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
         </span>
       </div>
       <div ref={wrap}>
-      {showDescription && (
+      {showDescription && !seg.excluded && (
       <Textarea
         aria-label={`Mô tả đoạn ${seg.idx}`}
         value={text}
@@ -151,7 +154,8 @@ function SegmentRowImpl({ seg, isFirst, isLast, structuralDisabled, describeDisa
         <Button type="button" size="xs" variant="outline" disabled={structuralDisabled || isFirst} onClick={act(onSetStart)}>Đặt bắt đầu = playhead</Button>
         <Button type="button" size="icon-xs" variant="outline" aria-label="Lùi bắt đầu 0,1 giây" disabled={structuralDisabled || isFirst} onClick={act((x) => onNudge(x, -0.1))}><ChevronLeftIcon /></Button>
         <Button type="button" size="icon-xs" variant="outline" aria-label="Tiến bắt đầu 0,1 giây" disabled={structuralDisabled || isFirst} onClick={act((x) => onNudge(x, 0.1))}><ChevronRightIcon /></Button>
-        {showDescription && <Button type="button" size="xs" variant="secondary" disabled={describeDisabled} onClick={act(onRegenerate)}>Mô tả lại đoạn này</Button>}
+        {showDescription && !seg.excluded && <Button type="button" size="xs" variant="secondary" disabled={describeDisabled} onClick={act(onRegenerate)}>Mô tả lại đoạn này</Button>}
+        <Button type="button" size="xs" variant="outline" disabled={structuralDisabled} onClick={act(onToggleExcluded)}>{seg.excluded ? 'Khôi phục đoạn' : 'Loại bỏ đoạn'}</Button>
       </div>
     </div>
   );

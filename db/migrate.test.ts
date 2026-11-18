@@ -8,7 +8,7 @@ const COLUMNS: Record<string, string[]> = {
   allowed_emails: ['email', 'role', 'added_by', 'created_at'],
   api_keys: ['id', 'label', 'key_ciphertext', 'status', 'last_error', 'cooldown_until'],
   projects: ['id', 'owner_id', 'title', 'mode', 'source_path', 'proxy_path', 'numbered_path', 'duration_sec', 'status'],
-  segments: ['id', 'project_id', 'idx', 'start_sec', 'end_sec', 'description', 'description_edited', 'stale', 'comments_stale'],
+  segments: ['id', 'project_id', 'idx', 'start_sec', 'end_sec', 'description', 'description_edited', 'stale', 'comments_stale', 'label', 'excluded'],
   comment_options: ['id', 'segment_id', 'option_no', 'reasoning', 'selected', 'anchor_vi', 'anchor_es', 'anchor_pt', 'text_vi', 'text_es', 'text_pt', 'edited', 'problems'],
   usage_logs: ['id', 'api_key_id', 'user_id', 'project_id', 'model', 'input_tokens', 'output_tokens', 'created_at'],
   activity_logs: ['id', 'user_id', 'action', 'target', 'detail', 'created_at'],

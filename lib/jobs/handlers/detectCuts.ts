@@ -1,27 +1,25 @@
 import { query, tx } from '@/db/client';
 import { logActivity } from '@/lib/activity';
 import type { SessionUser } from '@/lib/auth/types';
-import { detectScenes as realDetectScenes, snapGuessesPreservingCount } from '@/lib/ffmpeg/scenes';
-import { getPool, type GeminiPool } from '@/lib/gemini/pool';
+import { readBurnedNumbers as realReadNumbers } from '@/lib/ffmpeg/numberOcr';
+import { detectScenes as realDetectScenes } from '@/lib/ffmpeg/scenes';
 import { registerHandler, type JobHandler } from '@/lib/jobs/queue';
 import { writeSegments } from '@/lib/segments/apply';
-import { proposeNumberedStarts as realPropose } from '@/lib/segments/propose';
+import { buildNumberedSegments, type NumberedSeg } from '@/lib/segments/numbered';
 import { fromBoundaries } from '@/lib/segments/rules';
 import { getValidatedSetting } from '@/lib/settings';
 import { invalidateNumbered } from '@/lib/storage';
 
 export type DetectCutsDeps = {
-  getPool?: () => Pick<GeminiPool, 'generate'>;
   detectScenes?: typeof realDetectScenes;
-  propose?: typeof realPropose;
+  readNumbers?: typeof realReadNumbers;
 };
 
 type ProjectRow = { owner_id: number | string; mode: 'numbered' | 'raw'; proxy_path: string | null; duration_sec: number | string | null };
 
 export function createDetectCutsHandler(deps: DetectCutsDeps = {}): JobHandler {
   const detect = deps.detectScenes ?? realDetectScenes;
-  const propose = deps.propose ?? realPropose;
-  const poolOf = deps.getPool ?? getPool;
+  const readNumbers = deps.readNumbers ?? realReadNumbers;
   const run: JobHandler = async (job, setProgress) => {
     const id = job.project_id!;
     const [p] = await query<ProjectRow>('SELECT owner_id, mode, proxy_path, duration_sec FROM projects WHERE id = $1', [id]);
@@ -36,41 +34,40 @@ export function createDetectCutsHandler(deps: DetectCutsDeps = {}): JobHandler {
     const cuts = await detect(p.proxy_path, threshold);
     await setProgress(50);
 
-    let starts = cuts;
+    let numbered: NumberedSeg[] | null = null;
+    let numberCount: number | undefined;
     let fallback = false;
-    let geminiCount: number | undefined;
-    let segs = fromBoundaries(cuts, duration);
     if (p.mode === 'numbered') {
+      // The numbers burned into the video (any corner) define the segments; no Gemini call here.
       try {
-        const model = await getValidatedSetting('geminiModel');
-        const proposed = await propose(
-          { localPath: p.proxy_path },
-          { pool: poolOf(), userId: ownerId, projectId: id, durationSec: duration, model },
-        );
-        // Segment 1 always begins at the start of the video; the rest snap to the nearest scene cut
-        // within a tight 0.5 s window so the stored start_sec stays close to what Gemini actually
-        // observed as the segment boundary (wider windows caused comment/timestamp drift).
-        starts = [0, ...snapGuessesPreservingCount(proposed.slice(1), cuts, 0.5, duration)];
-        const numbered = fromBoundaries(starts, duration);
-        if (numbered.length !== proposed.length) {
+        let lastPct = 0;
+        const hits = await readNumbers(p.proxy_path, {
+          userId: ownerId,
+          durationSec: duration,
+          onProgress: (pct) => {
+            if (pct - lastPct < 5) return;
+            lastPct = pct;
+            void setProgress(50 + Math.round(pct * 0.3)).catch(() => {});
+          },
+          debug: process.env.OCR_DEBUG === '1',
+        });
+        console.log(`[detect_cuts] project=${id} OCR hits (${hits.length}):`, JSON.stringify(hits));
+        // Gemini returns accurate timestamps — no need to snap to scene cuts.
+        // Pass empty cuts so buildNumberedSegments uses hit timestamps as-is.
+        numbered = buildNumberedSegments(hits, [], duration);
+        console.log(`[detect_cuts] project=${id} buildNumberedSegments result: ${numbered ? numbered.length + ' segs' : 'null (fallback)'}`);
+        if (numbered) console.log(`[detect_cuts] project=${id} segment starts:`, JSON.stringify(numbered.map(s => ({ idx: s.idx, label: s.label, start: s.startSec, end: s.endSec, excluded: s.excluded }))));
+        if (numbered) numberCount = hits.length;
+        else {
           fallback = true;
-          starts = cuts;
-          await logActivity(owner, 'project.detect_cuts_fallback', String(id), {
-            reason: 'count_mismatch',
-            geminiCount: proposed.length,
-            segmentCount: numbered.length,
-          });
-        } else {
-          geminiCount = proposed.length;
-          segs = numbered;
+          await logActivity(owner, 'project.detect_cuts_fallback', String(id), { reason: hits.length ? 'count_mismatch' : 'no_numbers', hitCount: hits.length });
         }
       } catch (e) {
         fallback = true;
-        starts = cuts;
         await logActivity(owner, 'project.detect_cuts_fallback', String(id), { error: e instanceof Error ? e.message : String(e) });
       }
     }
-    if (fallback || p.mode !== 'numbered') segs = fromBoundaries(starts, duration);
+    const segs = numbered ?? fromBoundaries(cuts, duration);
     await setProgress(80);
 
     await tx(async (q) => {
@@ -83,7 +80,7 @@ export function createDetectCutsHandler(deps: DetectCutsDeps = {}): JobHandler {
       await q("UPDATE projects SET status = 'ready_for_edit', updated_at = now() WHERE id = $1", [id]);
     });
     await invalidateNumbered(id);
-    await logActivity(owner, 'project.detect_cuts', String(id), { mode: p.mode, segmentCount: segs.length, ...(geminiCount !== undefined ? { geminiCount } : {}), fallback });
+    await logActivity(owner, 'project.detect_cuts', String(id), { mode: p.mode, segmentCount: segs.length, ...(numberCount !== undefined ? { numberCount } : {}), fallback });
     await setProgress(100);
   };
   return async (job, setProgress) => {

@@ -27,7 +27,7 @@ const env = { ...readEnvFile(path.join(__dirname, '.env')), NODE_ENV: 'productio
 
 // On Windows, PM2 cannot execute .cmd files directly as a Node script.
 // Use the pre-built worker.mjs (compiled from worker.ts via esbuild).
-// To rebuild: node node_modules/esbuild/bin/esbuild worker.ts --bundle --platform=node --target=node20 --format=esm --outfile=worker.mjs --external:pg --external:@electric-sql/pglite --external:ffmpeg-static --external:ffprobe-static --external:sharp --external:next --external:dotenv --external:@google/genai --external:google-auth-library
+// To rebuild: node node_modules/esbuild/bin/esbuild worker.ts --bundle --platform=node --target=node20 --format=esm --outfile=worker.mjs --external:pg --external:@electric-sql/pglite --external:ffmpeg-static --external:ffprobe-static --external:sharp --external:next --external:dotenv --external:@google/genai --external:google-auth-library --external:tesseract.js
 const nodeBin = process.execPath;
 const nextBin = path.join(__dirname, 'node_modules', 'next', 'dist', 'bin', 'next');
 const workerBin = path.join(__dirname, 'worker.mjs');

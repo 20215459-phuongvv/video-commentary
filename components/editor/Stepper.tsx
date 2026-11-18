@@ -10,7 +10,8 @@ export const STEPS = [
 ] as const;
 
 /** Step 3 needs every segment described and no describe run in progress. */
-export function commentStepEnabled(segments: Pick<EditorSeg, 'description'>[], status: string): boolean {
+export function commentStepEnabled(all: Pick<EditorSeg, 'description' | 'excluded'>[], status: string): boolean {
+  const segments = all.filter((s) => !s.excluded);
   return segments.length > 0 && status !== 'describing' && segments.every((s) => s.description.trim() !== '');
 }
 

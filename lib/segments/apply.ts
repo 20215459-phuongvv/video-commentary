@@ -9,15 +9,19 @@ export const SegmentOp = z.discriminatedUnion('op', [
   z.object({ op: z.literal('split'), idx: z.number().int().min(1), atSec: z.number().finite(), expect: z.object({ startSec: z.number().finite(), endSec: z.number().finite() }) }),
   z.object({ op: z.literal('setStart'), idx: z.number().int().min(1), startSec: z.number().finite(), expect: z.object({ startSec: z.number().finite(), endSec: z.number().finite() }) }),
   z.object({ op: z.literal('replaceAll'), starts: z.array(z.number().finite()).max(5000), confirm: z.boolean().optional() }),
+  z.object({ op: z.literal('setExcluded'), idx: z.number().int().min(1), excluded: z.boolean(), expect: z.object({ startSec: z.number().finite(), endSec: z.number().finite() }) }),
 ]);
 export type SegmentOpInput = z.infer<typeof SegmentOp>;
 
-export type SegmentRow = Seg & { id: number };
+/** `label`: number burned into the video (null if unknown); `excluded`: left out of describe/comment/export. */
+export type SegmentRow = Seg & { id: number; label: number | null; excluded: boolean };
+/** Segment as written by `writeSegments`; label/excluded default to null/false. */
+export type NewSeg = Seg & { label?: number | null; excluded?: boolean };
 
 /** Test seam: runs inside the op's transaction between its read and its write. */
 export const testHooks: { afterRead?: (q: Query) => Promise<void> } = {};
 
-type DbRow = { id: number; idx: number; start_sec: number | string; end_sec: number | string; description: string | null; description_edited: boolean; stale: boolean };
+type DbRow = { id: number; idx: number; start_sec: number | string; end_sec: number | string; description: string | null; description_edited: boolean; stale: boolean; label: number | null; excluded: boolean };
 const toRow = (r: DbRow): SegmentRow => ({
   id: Number(r.id),
   idx: Number(r.idx),
@@ -26,11 +30,13 @@ const toRow = (r: DbRow): SegmentRow => ({
   description: r.description ?? '',
   descriptionEdited: r.description_edited,
   stale: r.stale,
+  label: r.label === null ? null : Number(r.label),
+  excluded: r.excluded,
 });
 
 export async function loadSegments(q: Query, projectId: number): Promise<SegmentRow[]> {
   const rows = await q<DbRow>(
-    'SELECT id, idx, start_sec, end_sec, description, description_edited, stale FROM segments WHERE project_id = $1 ORDER BY idx',
+    'SELECT id, idx, start_sec, end_sec, description, description_edited, stale, label, excluded FROM segments WHERE project_id = $1 ORDER BY idx',
     [projectId],
   );
   return rows.map(toRow);
@@ -83,6 +89,8 @@ export async function applySegmentOp(projectId: number, op: SegmentOpInput): Pro
       } else if (op.op === 'split') {
         next = split(old, op.idx, op.atSec);
         ids.splice(old.findIndex((s) => s.idx === op.idx) + 1, 0, null);
+      } else if (op.op === 'setExcluded') {
+        next = old; // ranges unchanged; only the flag is written below
       } else {
         next = setStart(old, op.idx, op.startSec, duration);
       }
@@ -112,6 +120,9 @@ export async function applySegmentOp(projectId: number, op: SegmentOpInput): Pro
           }
         }
       }
+      if (op.op === 'setExcluded') {
+        await q('UPDATE segments SET excluded = $3 WHERE project_id = $1 AND idx = $2', [projectId, op.idx, op.excluded]);
+      }
       return loadSegments(q, projectId);
     });
     // Ranges/numbering changed: the burned-in video is outdated (after commit, best effort).
@@ -123,15 +134,15 @@ export async function applySegmentOp(projectId: number, op: SegmentOpInput): Pro
   }
 }
 
-export const OP_ACTION = { merge: 'segments.merge', split: 'segments.split', setStart: 'segments.set_start', replaceAll: 'segments.replace_all' } as const;
+export const OP_ACTION = { merge: 'segments.merge', split: 'segments.split', setStart: 'segments.set_start', replaceAll: 'segments.replace_all', setExcluded: 'segments.set_excluded' } as const;
 
 /** Replaces all of a project's segments with `segs` (rows are inserted as given). Call inside a transaction. */
-export async function writeSegments(q: Query, projectId: number, segs: Seg[]): Promise<void> {
+export async function writeSegments(q: Query, projectId: number, segs: NewSeg[]): Promise<void> {
   await q('DELETE FROM segments WHERE project_id = $1', [projectId]);
   for (const s of segs) {
     await q(
-      'INSERT INTO segments (project_id, idx, start_sec, end_sec, description, description_edited, stale, comments_stale) VALUES ($1,$2,$3,$4,$5,$6,$7,$7)',
-      [projectId, s.idx, s.startSec, s.endSec, s.description, s.descriptionEdited, s.stale],
+      'INSERT INTO segments (project_id, idx, start_sec, end_sec, description, description_edited, stale, comments_stale, label, excluded) VALUES ($1,$2,$3,$4,$5,$6,$7,$7,$8,$9)',
+      [projectId, s.idx, s.startSec, s.endSec, s.description, s.descriptionEdited, s.stale, s.label ?? null, s.excluded ?? false],
     );
   }
 }

@@ -16,7 +16,7 @@ export const burnInHandler: JobHandler = async (job, setProgress) => {
   const [p] = await query<ProjectRow>('SELECT owner_id, source_path FROM projects WHERE id = $1', [id]);
   if (!p) throw new Error('project not found');
   if (!p.source_path) throw new Error('project has no source video');
-  const segs = await loadSegments(query, id);
+  const segs = (await loadSegments(query, id)).filter((s) => !s.excluded);
   if (!segs.length) throw new Error('project has no segments');
   const showSec = await getValidatedSetting('burnInSeconds');
   const dest = path.join(projectDir(id), 'numbered.mp4');
