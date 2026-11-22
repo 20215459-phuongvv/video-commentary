@@ -78,9 +78,6 @@ export async function POST(req: Request) {
     const p = Create.safeParse(raw);
     if (!p.success) throw new HttpError(400, 'Invalid prompt body', 'INVALID_PROMPT');
     const { name, body } = p.data;
-    if ((name as PromptName) === 'describe' && !body.includes('{N}')) {
-      throw new HttpError(400, 'The describe prompt must contain {N}', 'MISSING_PLACEHOLDER');
-    }
     const version = await tx(async (q) => {
       await lock(q, name);
       const [{ next }] = await q<{ next: number }>('SELECT COALESCE(MAX(version), 0)::int + 1 AS next FROM prompt_templates WHERE name = $1', [name]);

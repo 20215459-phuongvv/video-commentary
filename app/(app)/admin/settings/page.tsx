@@ -194,7 +194,10 @@ type PromptData = {
   activeBody: string;
   fileDefaultBody: string;
 };
-const PROMPT_LABEL: Record<PromptName, string> = { describe: 'Prompt mô tả (describe)', comment: 'Prompt bình luận (comment)' };
+const PROMPT_LABEL: Record<PromptName, string> = {
+  describe: 'Prompt mô tả',
+  comment: 'Prompt bình luận',
+};
 const PROMPT_MIN = 20;
 const PROMPT_MAX = 60000;
 
@@ -253,16 +256,13 @@ function PromptEditor() {
   }
 
   const trimmed = draft.trim();
-  const missingN = name === 'describe' && !trimmed.includes('{N}');
   const tooShort = trimmed.length < PROMPT_MIN;
   const tooLong = trimmed.length > PROMPT_MAX;
   const problem = tooShort
     ? `Prompt cần ít nhất ${PROMPT_MIN} ký tự`
     : tooLong
       ? `Prompt tối đa ${PROMPT_MAX} ký tự`
-      : missingN
-        ? 'Prompt mô tả phải chứa {N}'
-        : null;
+      : null;
 
   return (
     <div className="max-w-3xl space-y-4">
@@ -312,7 +312,6 @@ function PromptEditor() {
             <Textarea aria-label="Nội dung prompt" className="min-h-64 font-mono text-xs" value={draft} onChange={(e) => setDraft(e.target.value)} />
             <div className="mt-1 flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
               <span>{draft.length} ký tự</span>
-              {name === 'describe' && <span>Prompt mô tả phải chứa {'{N}'} (số đoạn của video).</span>}
             </div>
             {problem && <p className="mt-1 text-xs text-destructive">{problem}</p>}
           </div>

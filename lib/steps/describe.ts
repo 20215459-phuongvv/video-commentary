@@ -1,6 +1,6 @@
 import { query, tx } from '@/db/client';
 import { getPool, type GeminiPool } from '@/lib/gemini/pool';
-import { defaultPrompt } from '@/lib/prompts/templates';
+import { defaultPrompt, getPrompt } from '@/lib/prompts/templates';
 import { loadSegments, type SegmentRow } from '@/lib/segments/apply';
 import { getValidatedSetting } from '@/lib/settings';
 import { pLimit } from '@/lib/concurrency';
@@ -119,16 +119,17 @@ export type DescribeDeps = {
 
 /**
  * Prompt sent to Gemini for a single-segment clip.
+ * Loaded from DB (admin-editable) or falls back to the file default.
  * Unlike the full-video prompt (which asks Gemini to number N segments), this simply
- * asks for a 1–2 sentence description of whatever is in the clip.
- * The response schema (DESCRIBE_SCHEMA) constrains Gemini to return exactly one item.
+ * asks for a description of whatever is in the clip.
  */
 export const SINGLE_SEGMENT_DESCRIBE_PROMPT =
-  'Mô tả chính xác những gì xảy ra trong đoạn video này bằng tiếng Việt.\n\n' +
+  'Đoạn video này có thể bắt đầu bằng vài tích tắc cuối của đoạn trước — hãy BỎ QUA phần đó và chỉ mô tả nội dung từ khi số đếm mới xuất hiện trở đi.\n\n' +
+  'Đoạn video thường ghép nhiều cảnh con liên tiếp. Hãy mô tả TẤT CẢ các cảnh theo thứ tự xuất hiện — đừng bỏ sót cảnh nào.\n\n' +
   'QUY TẮC:\n' +
-  '- Nêu rõ NHÂN VẬT CỤ THỂ (ví dụ: một người đàn ông, một cô gái, một đứa trẻ) và HÀNH ĐỘNG CỤ THỂ họ đang làm.\n' +
-  '- Nếu clip này ghép nhiều cảnh khác nhau, mô tả lần lượt từng cảnh theo thứ tự xuất hiện.\n' +
-  '- Độ dài: 1–3 câu, đủ để phân biệt đoạn này với bất kỳ đoạn nào khác.\n' +
+  '- Nêu rõ NHÂN VẬT CỤ THỂ (ví dụ: một người đàn ông, một cô gái, một đứa trẻ) và HÀNH ĐỘNG CỤ THỂ của từng cảnh.\n' +
+  '- Mỗi cảnh con viết thành 1 câu riêng, nối nhau bằng dấu chấm phẩy hoặc xuống dòng.\n' +
+  '- Tổng độ dài: đủ để phân biệt đoạn này với bất kỳ đoạn nào khác, tối đa 5 câu.\n' +
   'TUYỆT ĐỐI KHÔNG dùng các câu chung chung như "video tổng hợp các tình huống hài hước", ' +
   '"nhiều người gặp tai nạn", "những khoảnh khắc bất ngờ" hay bất kỳ câu nào có thể áp dụng cho nhiều đoạn khác nhau.\n\n' +
   'Trả lời theo định dạng JSON: {"descriptions":[{"idx":1,"text":"<mô tả cụ thể>"}]}';
@@ -174,13 +175,11 @@ export async function runDescribe(projectId: number, opts: DescribeOpts = {}, de
 
   await query("UPDATE projects SET status = 'describing', updated_at = now() WHERE id = $1", [projectId]);
   try {
-    const [model, concurrency] = await Promise.all([
+    const [model, concurrency, prompt] = await Promise.all([
       getValidatedSetting('geminiModel'),
       getValidatedSetting('clipConcurrency'),
+      getPrompt('describe'),
     ]);
-    // Use the dedicated single-segment prompt — the full describe prompt asks Gemini to
-    // number N segments of the whole video, which causes it to split one clip into many.
-    const prompt = SINGLE_SEGMENT_DESCRIBE_PROMPT;
     const pool = (deps.getPool ?? getPool)();
     const ctx = { userId: Number(p.owner_id), projectId };
     const clipper = deps.withClip ?? withClip;

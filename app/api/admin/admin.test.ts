@@ -165,10 +165,8 @@ describe('admin prompts', () => {
     expect(rows.map((r) => r.version)).toEqual([1, 2, 3]);
     expect(rows.filter((r) => r.active)).toHaveLength(1);
   });
-  it('validates body length, name and the {N} placeholder', async () => {
-    const r = await post({ name: 'describe', body: 'y'.repeat(30) });
-    expect(r.status).toBe(400);
-    expect((await r.json()).code).toBe('MISSING_PLACEHOLDER');
+  it('validates body length and name', async () => {
+    expect((await post({ name: 'describe', body: 'y'.repeat(30) })).status).toBe(201);
     expect((await post({ name: 'comment', body: 'y'.repeat(30) })).status).toBe(201);
     expect((await post({ name: 'comment', body: 'short' })).status).toBe(400);
     expect((await post({ name: 'comment', body: 'z'.repeat(60001) })).status).toBe(400);

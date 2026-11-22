@@ -19,7 +19,7 @@ export class TransientError extends Error {
   name = 'TransientError';
 }
 
-export type TransportPart = { text: string } | { fileUri: string; mimeType: string };
+export type TransportPart = { text: string } | { fileUri: string; mimeType: string } | { inlineData: string; mimeType: string };
 
 export type TransportRequest = {
   model: string;
@@ -132,7 +132,11 @@ export class RealGeminiTransport implements GeminiTransport {
             {
               role: 'user',
               parts: req.parts.map((p) =>
-                'text' in p ? { text: p.text } : { fileData: { fileUri: p.fileUri, mimeType: p.mimeType } },
+                'text' in p
+                  ? { text: p.text }
+                  : 'inlineData' in p
+                    ? { inlineData: { data: p.inlineData, mimeType: p.mimeType } }
+                    : { fileData: { fileUri: p.fileUri, mimeType: p.mimeType } },
               ),
             },
           ],

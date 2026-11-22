@@ -52,9 +52,8 @@ export function createDetectCutsHandler(deps: DetectCutsDeps = {}): JobHandler {
           debug: process.env.OCR_DEBUG === '1',
         });
         console.log(`[detect_cuts] project=${id} OCR hits (${hits.length}):`, JSON.stringify(hits));
-        // Gemini returns accurate timestamps — no need to snap to scene cuts.
-        // Pass empty cuts so buildNumberedSegments uses hit timestamps as-is.
-        numbered = buildNumberedSegments(hits, [], duration);
+        // Snap hit timestamps to scene cuts for sub-second precision, then build segments.
+        numbered = buildNumberedSegments(hits, cuts, duration);
         console.log(`[detect_cuts] project=${id} buildNumberedSegments result: ${numbered ? numbered.length + ' segs' : 'null (fallback)'}`);
         if (numbered) console.log(`[detect_cuts] project=${id} segment starts:`, JSON.stringify(numbered.map(s => ({ idx: s.idx, label: s.label, start: s.startSec, end: s.endSec, excluded: s.excluded }))));
         if (numbered) numberCount = hits.length;

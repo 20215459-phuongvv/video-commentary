@@ -4,7 +4,10 @@ import { fileURLToPath } from 'node:url';
 import { query } from '@/db/client';
 
 export type PromptName = 'describe' | 'comment';
-const FILES: Record<PromptName, string> = { describe: 'prompt-1-describe.md', comment: 'prompt-2-comment.md' };
+const FILES: Record<PromptName, string> = {
+  describe: 'prompt-1-describe.md',
+  comment: 'prompt-2-comment.md',
+};
 
 /**
  * Directory with the default prompt files. `PROMPTS_DIR` overrides (used exclusively when set); otherwise the first of

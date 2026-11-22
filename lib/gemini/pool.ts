@@ -39,7 +39,8 @@ import {
 
 export type Part =
   | { text: string }
-  | { localPath: string; fileUri?: string; mimeType?: string; fileKeyId?: number };
+  | { localPath: string; fileUri?: string; mimeType?: string; fileKeyId?: number }
+  | { inlineData: string; mimeType: string };
 
 export type GenerateRequest = {
   model: string;
@@ -126,6 +127,10 @@ export class GeminiPool {
       for (const p of req.parts) {
         if ('text' in p) {
           parts.push({ text: p.text });
+          continue;
+        }
+        if ('inlineData' in p) {
+          parts.push({ inlineData: p.inlineData, mimeType: p.mimeType });
           continue;
         }
         let f = info(p);

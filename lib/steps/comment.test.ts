@@ -46,7 +46,7 @@ const fakeWithClip: typeof import('@/lib/ffmpeg/clip').withClip = (_src, _dir, s
 const askedIdx = (req: GenerateRequest): number => {
   const p = req.parts[2] as { text: string };
   expect(p.text.startsWith(SITUATIONS_HEADER)).toBe(true);
-  const m = [...p.text.matchAll(/^(\d+): /gm)];
+  const m = [...p.text.matchAll(/^(\d+)$/gm)];
   expect(m).toHaveLength(1); // each clip contains exactly 1 segment
   return Number(m[0][1]);
 };

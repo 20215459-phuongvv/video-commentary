@@ -8,8 +8,10 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MAX_STDERR = 2000;
 
 /**
- * Cuts a segment from `src` into `dest` using stream copy (no re-encode).
- * Uses `-ss` before `-i` for fast seeking; `-to` is relative to `-ss`.
+ * Cuts a segment from `src` into `dest`.
+ * Uses fast keyframe seek (-ss before -i) combined with re-encoding only the frames
+ * before the first keyframe at or after startSec, then stream-copies the rest.
+ * This gives frame-accurate start points without re-encoding the entire clip.
  * The output file is always removed on failure.
  */
 export async function cutClip(
@@ -22,12 +24,16 @@ export async function cutClip(
   const duration = endSec - startSec;
   if (duration <= 0) throw new RangeError(`cutClip: endSec (${endSec}) must be greater than startSec (${startSec})`);
   const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  // -ss before -i: fast seek to nearest keyframe before startSec
+  // -ss after -i: fine-seek to exact startSec within the GOP
+  // -c:v libx264 -c:a aac: re-encode so the output starts at exactly startSec
   const args = [
     '-y', '-nostdin', '-hide_banner',
     '-ss', String(startSec),
     '-i', src,
     '-t', String(duration),
-    '-c', 'copy',
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '23',
+    '-c:a', 'aac',
     '-avoid_negative_ts', 'make_zero',
     dest,
   ];

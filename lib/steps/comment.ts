@@ -21,7 +21,7 @@ export const BATCH_SIZE = 5;
 export const CONTEXT_WINDOW = 5;
 export const NEIGHBOURS = 2;
 
-export const SITUATIONS_HEADER = 'Danh sách tình huống (số thứ tự: mô tả):';
+export const SITUATIONS_HEADER = 'The video clip above contains ALL the sub-clips for this situation. Watch the ENTIRE clip — do not stop at the first sub-clip. Create comments that can apply to any of the sub-clips in the clip. Danh sách tình huống:';
 export const CONTEXT_HEADER =
   'Comments already used for nearby situations (thinking type, anchor, texts). They are listed only so you avoid them: ' +
   'do NOT repeat their technique, anchor type, humor mechanism or phrasing.';
@@ -71,9 +71,9 @@ async function loadOptions(q: Query, projectId: number): Promise<Map<number, Opt
 
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
 
-/** Situation text for a single segment (no timestamp needed — the clip IS the segment). */
+/** Situation text for a single segment — only the index, since Gemini watches the clip directly. */
 export function situationsText(segs: SegmentRow[]): string {
-  return [SITUATIONS_HEADER, ...segs.map((s) => `${s.idx}: ${oneLine(s.description)}`)].join('\n');
+  return [SITUATIONS_HEADER, ...segs.map((s) => `${s.idx}`)].join('\n');
 }
 
 export function instructionText(k: number, problems?: Map<number, string[]>): string {

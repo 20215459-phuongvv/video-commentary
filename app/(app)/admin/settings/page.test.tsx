@@ -104,15 +104,11 @@ describe('settings page', () => {
     const ta = byLabel(container, 'Nội dung prompt');
     expect(ta.value).toBe('active describe {N}');
     expect(container.textContent).toContain('19 ký tự');
-    expect(container.textContent).toContain('{N}');
     expect(container.textContent).toContain('Phiên bản 2');
-    await type(ta, 'no placeholder here at all');
-    expect(container.textContent).toContain('Prompt mô tả phải chứa {N}');
-    expect(buttonByText(container, 'Lưu thành phiên bản mới')!.disabled).toBe(true);
-    await type(ta, 'a new body with {N} in it');
+    await type(ta, 'a new body');
     await click(buttonByText(container, 'Lưu thành phiên bản mới'));
     await tick();
-    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ url: '/api/admin/prompts', body: { name: 'describe', body: 'a new body with {N} in it' } });
+    expect(calls.find((c) => c.method === 'POST')).toMatchObject({ url: '/api/admin/prompts', body: { name: 'describe', body: 'a new body' } });
   });
 
   it('prompt tab: activate an older version and restore the file default', async () => {

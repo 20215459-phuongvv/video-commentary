@@ -291,6 +291,36 @@ export default function ProjectEditorPage() {
             left={
               <div className="space-y-3">
                 <VideoPane ref={video} projectId={projectId} onTime={playhead.set} />
+                <div className="flex justify-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const t = video.current?.currentTime() ?? 0;
+                      const prev = [...segments].reverse().find((s) => s.startSec < t - 0.1);
+                      if (prev) seek(prev.startSec);
+                    }}
+                    disabled={segments.length === 0}
+                    aria-label="Đoạn trước"
+                  >
+                    ◀◀ Đoạn trước
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      const t = video.current?.currentTime() ?? 0;
+                      const next = segments.find((s) => s.startSec > t + 0.1);
+                      if (next) seek(next.startSec);
+                    }}
+                    disabled={segments.length === 0}
+                    aria-label="Đoạn sau"
+                  >
+                    Đoạn sau ▶▶
+                  </Button>
+                </div>
                 <Timeline
                   segments={segments}
                   durationSec={durationSec}
